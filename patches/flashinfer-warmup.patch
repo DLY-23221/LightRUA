@@ -1,0 +1,12 @@
+--- a/src/lightnav/inference/vllm_utils.py
++++ b/src/lightnav/inference/vllm_utils.py
+@@ -360,6 +360,9 @@
+         if json.load(f)["model_type"] != "qwen3_5":
+             return {}
+     kwargs: dict[str, Any] = {"mamba_ssm_cache_dtype": "float32"}
++    # Optional FlashInfer profiling runs a full dummy batch even on FlashAttention.
++    if os.environ.get("LIGHTNAV_DISABLE_FLASHINFER_AUTOTUNE") == "1":
++        kwargs["enable_flashinfer_autotune"] = False
+     backend = os.environ.get("LIGHTNAV_GDN_PREFILL_BACKEND")
+     if backend:
+         kwargs["additional_config"] = {"gdn_prefill_backend": backend}

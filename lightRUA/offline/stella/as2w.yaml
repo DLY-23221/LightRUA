@@ -1,0 +1,39 @@
+# Approximate, fixed before replay, based on previous SIMPLE_RADIAL fits.
+Camera:
+  name: as2w-replay
+  setup: monocular
+  model: perspective
+  fx: 220.0
+  fy: 220.0
+  cx: 384.0
+  cy: 216.0
+  k1: -0.046
+  k2: 0.0
+  k3: 0.0
+  p1: 0.0
+  p2: 0.0
+  fps: 5.0
+  cols: 768
+  rows: 432
+  color_order: Gray
+Feature:
+  name: indoor
+  ini_fast_threshold: 12
+  min_fast_threshold: 5
+Initializer:
+  min_num_valid_pts: 25
+  min_num_triangulated_pts: 25
+  use_fixed_seed: true
+Mapping:
+  backend: g2o
+  baseline_dist_thr_ratio: 0.02
+Relocalizer:
+  use_fixed_seed: true
+Tracking:
+  init_retry_threshold_time: 1.0
+KeyframeInserter:
+  wait_for_local_bundle_adjustment: true
+System:
+  map_format: msgpack
+Preprocessing:
+  min_size: 180

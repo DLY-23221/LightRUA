@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(route_slam LANGUAGES CXX)
+find_package(stella_vslam REQUIRED)
+find_package(OpenCV REQUIRED)
+add_executable(route_slam replay.cc)
+target_compile_features(route_slam PRIVATE cxx_std_17)
+target_link_libraries(route_slam PRIVATE stella_vslam::stella_vslam ${OpenCV_LIBS})

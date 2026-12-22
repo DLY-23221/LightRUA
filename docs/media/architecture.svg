@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="566" viewBox="0 0 1200 566" font-family="'Noto Sans CJK SC','Microsoft YaHei',sans-serif">
+  <title>LightRUA 的任务、感知、记忆和运动控制</title>
+  <desc>指令经本地规划，由行为树选择技能。视觉感知和长期记忆为技能执行提供信息。LightNav 或地图导航形成局部轨迹，独立进程向底盘发送指令。传感器反馈用于下一次决策。</desc>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10Z" fill="#458381"/></marker>
+  </defs>
+  <rect width="1200" height="566" fill="#f1f7f8" rx="19"/>
+  <g fill="none" stroke="#458381" stroke-width="3" marker-end="url(#tip)">
+    <path d="M310 84H404"/><path d="M795 84H890" stroke-dasharray="7 7" marker-start="url(#tip)"/>
+    <path d="M600 137V202"/><path d="M600 352V425"/>
+    <path d="M310 279H404" marker-start="url(#tip)"/>
+    <path d="M890 279H795" marker-start="url(#tip)"/>
+    <path d="M795 478H890"/><path d="M310 478H404"/><path d="M1027 531V549H173V531"/><path d="M173 425V348"/>
+  </g>
+  <g fill="#fff" stroke="#ccdee2" stroke-width="2">
+    <rect x="36" y="32" width="274" height="105" rx="16"/>
+    <rect x="405" y="32" width="390" height="105" rx="16"/>
+    <rect x="890" y="32" width="274" height="105" rx="16" stroke-dasharray="8 5" stroke="#bc985b" fill="#fffaee"/>
+    <rect x="36" y="204" width="274" height="144" rx="16"/>
+    <rect x="890" y="204" width="274" height="144" rx="16"/>
+    <rect x="36" y="426" width="274" height="105" rx="16"/>
+    <rect x="405" y="426" width="390" height="105" rx="16"/>
+    <rect x="890" y="426" width="274" height="105" rx="16"/>
+  </g>
+  <rect x="405" y="203" width="390" height="148" rx="16" fill="#0a3946"/>
+  <g fill="#123b4a" font-size="26" font-weight="bold" text-anchor="middle">
+    <text x="173" y="77">网页控制台</text>
+    <text x="600" y="77">本地任务规划</text>
+    <text x="1027" y="77" fill="#7e5424">千问 API</text>
+    <text x="173" y="249">视觉与定位</text>
+    <text x="600" y="249" fill="#76f6d4">行为树与技能执行</text>
+    <text x="1027" y="249">长期空间记忆</text>
+    <text x="173" y="471">传感器反馈</text>
+    <text x="600" y="471">局部导航与轨迹跟踪</text>
+    <text x="1027" y="471">As2-W EDU</text>
+  </g>
+  <g font-size="20" fill="#436473" text-anchor="middle">
+    <text x="173" y="111">指令 · 任务进度 · 回放</text>
+    <text x="600" y="111">目标绑定 · 任务图 · 技能前置条件</text>
+    <text x="1027" y="111" fill="#966732">按需解析语义与图像</text>
+    <text x="173" y="286">目标检测 · 视觉重定位</text>
+    <text x="173" y="317">多视角位置估计</text>
+    <text x="600" y="286" fill="#f0fcff">py_trees × Open-RUA</text>
+    <text x="600" y="317" fill="#d4e5e9">选择技能 · 记录结果 · 异常恢复</text>
+    <text x="1027" y="286">地点 · 实例 · 通路</text>
+    <text x="1027" y="317">SQLite 按场地保存</text>
+    <text x="173" y="505">前视 RGB · 里程 · IMU</text>
+    <text x="600" y="505">LightNav · 地图路线 · 航向调整</text>
+    <text x="1027" y="505">独立底盘进程 · SDK2</text>
+  </g>
+</svg>

@@ -1,0 +1,19 @@
+LightNav-0.5 Model License
+
+Copyright © 2026 Light Origins (“Licensor”)
+
+Subject to this License, you may use, copy, deploy, fine-tune, modify, merge, publish, distribute, sublicense and sell LightNav-0.5 and works derived from it, free of charge. “LightNav-0.5” includes the model weights, parameters, configuration files, training and inference code, and documentation released under this License.
+
+1. Redistribution.  Keep the copyright notice and this License with all copies or substantial portions of LightNav-0.5. Distribute or sublicense derivative works subject to these terms and include this License with them. You must comply with applicable law.
+
+2. Commercial use.  Contact business@lightorigins.com and obtain a separate written commercial license before you and your affiliates, taken together, exceed either of the following limits in commercial use of LightNav-0.5 or its derivatives:
+
+(a) 50 physical devices. Count each device once, from its first commercial use, including use in internal business operations. For cloud navigation, count the end devices served. Retiring or reselling a device does not reduce the total.
+
+(b) USD 100,000 in cumulative revenue. Count revenue recognized since the first sale of products or provision of services that use LightNav-0.5 or its derivatives, including the full sale price of an integrated device.
+
+3. Attribution.  If a commercial product or service using LightNav-0.5 or its derivatives exceeds 10 thousand monthly active users or USD 1 million in monthly revenue (or its equivalent), prominently display “LightNav-0.5” in its user interface. For a device without one, use its control interface or product instructions.
+
+4. Exceptions.  Sections 2 and 3 do not apply to internal non-commercial research, teaching, testing or evaluation where third parties have no access to the model, its outputs or its capabilities. Access solely through the Licensor’s official products or certified inference partners is governed by the applicable service agreement or written authorization to the extent it covers that use.
+
+5. Disclaimer.  LightNav-0.5 and its outputs are provided as is. To the extent permitted by law, the Licensor disclaims all express and implied warranties, including merchantability, fitness for a particular purpose and non-infringement. To the same extent, the Licensor, its affiliates and the copyright holders disclaim liability for claims or damages arising from LightNav-0.5 or its use.
