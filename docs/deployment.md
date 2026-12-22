@@ -117,4 +117,4 @@ git -C .runtime/lotis/dinov3 checkout 6876159a11b4df116f30f667f8c9888617df0751
 
 - [LightNav 的随附许可](../patches/LightNav-LICENSE.txt)对应补丁所涉及的上游项目。完整 LightNav、机器人 SDK、模型与第三方研究仓库由使用者分别安装。
 - 控制台使用 [Leaflet](../lightRUA/static/vendor/leaflet.LICENSE.txt) 和 [Three.js](../lightRUA/static/vendor/three.LICENSE.txt) 的前端构建产物。重建方式见 [build.sh](../lightRUA/offline/environment/build.sh)。
-- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。模拟演练截图来自本机控制台。多目标导航的两幅环境地图和控制台动图由同一次实机任务的记录渲染。人物跟随动图使用同一场跟随任务的前视 RGB 关键帧、底盘反馈和推理日志。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。
+- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。模拟演练截图来自本机控制台。多目标导航的两幅环境地图和控制台动图由同一次实机任务的记录渲染。人物跟随动图使用另一场实机任务的里程、推理和任务日志。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。
