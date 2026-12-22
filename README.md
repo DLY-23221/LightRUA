@@ -16,18 +16,29 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 
 ## 实机运行
 
-**前往绿植立柱 → 前往红色灭火器 → 返回起点 → 恢复出发朝向**
+### 多目标导航
+
+> 前往绿植立柱，再到红色灭火器旁，最后返回起点并恢复出发朝向。
 
 <p align="center">
-  <a href="https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html"><img src="docs/media/map-2d.svg" alt="二维环境地图与往返轨迹" width="49%"></a>
-  <a href="https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html"><img src="docs/media/map-3d.svg" alt="三维环境地图，点击进入可拖动的交互视图" width="49%"></a>
+  <img src="docs/media/map-2d.gif" width="49%" alt="控制台二维环境地图，显示通行栅格、目标位置和实机轨迹">
+  <img src="docs/media/map-3d.gif" width="49%" alt="控制台三维环境地图，显示实机采集的彩色点云和导航轨迹">
 </p>
 
-[![Agent 执行回放，展示任务阶段、当前技能和执行模块](docs/media/agent.svg)](https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html)
+控制台按实机记录回放前视画面、底盘反馈和 Agent 的任务进度。右侧高亮当前步骤，下方显示发给 LightNav 的局部指令和速度建议。
 
-**[打开交互回放 ↗](https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html)**　拖动三维地图旋转视角，滚轮缩放，拖动时间轴同步查看 Agent 的技能切换。也可下载 [replay.html](docs/replay.html) 后用浏览器离线打开。
+<p align="center"><img src="docs/media/navigation.webp" width="100%" alt="多目标导航控制台回放，从前视相机观察目标接近、返程与朝向恢复"></p>
 
-地图根据同一次实机运行的观测简化重建。橙点表示机器人位置，实线为去程，虚线为返程。回放经过时间压缩，位置为里程估计。
+### 人物跟随
+
+> 一直跟随穿深色牛仔裤的人。
+
+左侧显示机器狗的行走轨迹和底盘反馈，右侧记录 Agent 在持续跟随与停车观察之间的切换。
+
+<p align="center">
+  <img src="docs/media/tracking.gif" width="49%" alt="人物跟随期间的实机轨迹、平移速度和转角">
+  <img src="docs/media/tracking-agent.gif" width="49%" alt="同一时段的跟随任务、LightNav 推理结果和状态日志">
+</p>
 
 ## 系统架构
 
@@ -82,8 +93,6 @@ lightRUA/.venv/bin/python -B lightRUA/server.py --enable-drive
 ```
 
 刷新 [Web 控制台](http://127.0.0.1:8060/)，在「现场导航」核对场地和任务，选择「实机任务」，按页面提示确认启动。结束后可在「任务记录」查看执行过程。
-
-> **实机安全**　单目视觉可能漏检障碍物。运行时需现场监护并保持遥控器可接管。通信中断时应在现场确认机器狗已经停稳。
 
 ## 开发资源
 
