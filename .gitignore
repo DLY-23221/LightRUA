@@ -1,4 +1,4 @@
-# Local credentials, connection profiles and development environments
+# 本地配置与开发环境
 .env
 .env.*
 !.env.example
@@ -22,7 +22,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 node_modules/
-# Robot logs, media, site memory and training data
+# 运行数据与本地场地记忆
 .runtime/
 camera/
 *.db
@@ -36,7 +36,7 @@ camera/
 *.mp4
 *.mov
 *.avi
-# Install upstream software and model files separately
+# 第三方工程与模型文件
 LightNav-0.5/
 checkpoints/
 weights/
@@ -49,3 +49,8 @@ weights/
 *.bin
 *.tar*
 *.zip
+
+# 本地编辑器
+.idea/
+.vscode/
+.DS_Store

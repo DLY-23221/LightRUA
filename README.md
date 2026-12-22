@@ -1,29 +1,48 @@
 <div align="center">
 
-<img src="docs/media/lightrua.jpg" width="100%" alt="LightRUA 3.0 · 宇树 As2-W EDU 单目视觉导航与长期空间记忆">
+<img src="docs/media/lightrua.svg" width="100%" alt="LightRUA · 单目视觉与长期空间记忆 · 连续多阶段长程导航任务">
 
-**[快速开始](#快速开始)　·　[实机记录](#实机记录)　·　[系统架构](#系统架构)　·　[部署指南](docs/deployment.md)　·　[开发与测试](docs/development.md)**
+**[实机运行](#实机运行)　·　[系统架构](#系统架构)　·　[模拟演练](#模拟演练)　·　[实机部署](#实机部署)　·　[开发与测试](docs/development.md)**
 
 </div>
 
 # LightRUA
 
-LightRUA 是面向宇树 **As2-W EDU** 的中文导航研究项目。它用一颗前视 RGB 相机、底盘里程和 IMU 执行多阶段指令，在本机保存地点和目标实例，供下一次任务检索。封面采用[宇树官方 As2-W 系列产品图](https://www.unitree.com/As2-W/)。
+LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合前视 RGB、底盘里程和 IMU，将中文指令拆解为可执行的导航任务，并按场地保存地点、目标实例和通行路线。
 
-> 找到一间会议室，回来，再去一次刚才找到的那间会议室。
+> 找到一间会议室，回来，再带我去刚才找到的那间会议室。
 
-这条指令里最关键的是「刚才那间」。第一次到达后，系统把地点编号绑定到任务步骤。返程使用本次出发位姿，重访时复用已绑定的编号。打开网页演练，可以逐步查看它如何记录会议室、回到入口，再找到同一间房。
+首次到达时，系统将会议室绑定到一个地点编号。返回时以本次出发位姿为目标。收到重访指令后，Agent 根据同一编号检索观察位置和历史路线，区分场地中名称相同的会议室。
 
-| 想做什么 | 从哪里开始 |
-| --- | --- |
-| 在电脑上试用任务分解、切换和重访 | [本地演练](#快速开始)，无需显卡、机器人或云端密钥 |
-| 接入前视相机，查看导航预测 | [实机环境与只读预览](docs/deployment.md) |
-| 研究重定位、目标跟踪或自主返程 | [源码导读和回归用例](docs/development.md) |
-| 复盘一趟任务，区分预测、运动请求和实际反馈 | [历史回放与评测](docs/development.md#历史回放) |
+## 实机运行
 
-## 快速开始
+**前往绿植立柱 → 前往红色灭火器 → 返回起点 → 恢复出发朝向**
 
-以 Linux、Python 3.11 和 Bash 为例。安装依赖后，内置演练可在本机完成。
+<p align="center">
+  <a href="https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html"><img src="docs/media/map-2d.svg" alt="二维环境地图与往返轨迹" width="49%"></a>
+  <a href="https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html"><img src="docs/media/map-3d.svg" alt="三维环境地图，点击进入可拖动的交互视图" width="49%"></a>
+</p>
+
+[![Agent 执行回放，展示任务阶段、当前技能和执行模块](docs/media/agent.svg)](https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html)
+
+**[打开交互回放 ↗](https://raw.githack.com/DLY-23221/LightRUA/main/docs/replay.html)**　拖动三维地图旋转视角，滚轮缩放，拖动时间轴同步查看 Agent 的技能切换。也可下载 [replay.html](docs/replay.html) 后用浏览器离线打开。
+
+地图根据同一次实机运行的观测简化重建。橙点表示机器人位置，实线为去程，虚线为返程。回放经过时间压缩，位置为里程估计。
+
+## 系统架构
+
+![LightRUA 从自然语言和传感器观测到任务规划、长期空间记忆、导航及底盘反馈的执行流程](docs/media/architecture.svg)
+
+| 模块 | 主要功能 | 实现 |
+| --- | --- | --- |
+| 任务规划 | 解析中文指令，关联目标引用和步骤依赖 | [本地任务图](lightRUA/task_graph.py) · Unified Planning · 千问 |
+| 技能执行 | 选择导航、跟随和恢复动作，记录执行结果 | [行为树](lightRUA/skill_tree.py) · [Open-RUA](lightRUA/rua_runtime.py) |
+| 空间记忆 | 维护地点、物体实例与通路，支持跨任务检索 | [场地记忆](lightRUA/site_memory.py) · [地图配准](lightRUA/atlas.py) |
+| 感知与控制 | 视觉定位、人物跟随、路线规划和轨迹跟踪 | [LightNav](https://github.com/lightorigins/LightNav-0.5) · [路线规划](lightRUA/route_grid.py) · [控制器](lightRUA/course.py) |
+
+## 模拟演练
+
+在 Linux 和 Python 3.11 环境中即可运行。模拟演练无需机器人、独立显卡或云端账号。
 
 ```bash
 git clone https://github.com/DLY-23221/LightRUA.git
@@ -33,41 +52,41 @@ python3.11 -m venv .venv
 .venv/bin/python -B server.py --read-only
 ```
 
-打开 **[127.0.0.1:8060](http://127.0.0.1:8060/)**，在「任务控制」选择「寻找会议室，返回后再去一次」。观察地图上的路线和右侧任务进度，在「任务记录」查看执行过程。退出时在终端按 `Ctrl+C`。
+打开 [Web 控制台](http://127.0.0.1:8060/)，在「任务控制」选择会议室指令，点击「开始演练」。地图将展示探索、返回和重访的过程。「任务记录」可查看各阶段的执行结果。
 
-<p align="center"><img src="docs/media/console.png" width="94%" alt="任务控制台截图，演练中已找到会议室 R1，接下来返回走廊"></p>
+<p align="center"><img src="docs/media/console.png" width="94%" alt="模拟演练控制台，机器人在会议室 R1 与起点之间执行往返任务"></p>
 
-**图为模拟场地。** 演练使用内置任务和地图，不会驱动底盘。连接相机和运行 LightNav 属于「现场导航」，需要另行配置环境。
+## 实机部署
 
-## 实机记录
+实机运行使用 **As2-W EDU、前视 RGB 相机、配有 NVIDIA GPU 的 Linux 主机**。先完成上方控制台环境安装，再按[部署指南](docs/deployment.md)安装 [LightNav 与权重](docs/deployment.md#安装-lightnav)，配置 [Unitree SDK2 和 Cyclone DDS](docs/deployment.md#接入相机与里程)。复杂语义解析可选配[千问服务](docs/deployment.md#可选的千问视觉与语义服务)。
 
-### 两站之间，机器狗实际走了哪条路？
+### 1. 连接设备
 
-下图把一次实机任务中从出发到首次返程的 33 个关键帧投影到平面。橙点按路径长度回放，时间经过压缩。实线是去程，虚线是返程。两条线有大段重叠，返程末帧和出发点之间也存在偏差。
+从仓库根目录执行。使用 `ip -br link` 确认与机器狗直连的网卡，将示例网卡名和 SDK 解释器路径替换为本机配置。
 
-![实机里程轨迹动画，依次经过两站，沿部分重合路线回到出发点附近](docs/media/route.svg)
+```bash
+ip -br link
+export LIGHTRUA_INTERFACE=enp129s0
+export LIGHTRUA_SDK_PYTHON="$PWD/.venv-sdk/bin/python"
+lightRUA/.venv/bin/python -B lightRUA/server.py --read-only
+```
 
-这段记录只展示选取的往返片段，后续重访未完成。轨迹来自相对里程估计，可能漂移。系统能根据起点方位和已有地图规划返程，实机仍可能绕行、沿来路返回或提前停下。
+进入「现场导航」，选择场地，连接相机和里程。确认画面更新、底盘反馈正常后，点击「只读预览」。控制台按需启动本机 LightNav 服务，预览阶段不发送运动指令。
 
-### 从前视画面到三维点云
+### 2. 启动实机任务
 
-下面是另一段实机采集的重建结果。用 PyCOLMAP 估计多视角几何，再融合单目深度，按高度重新着色。蓝色较低，黄色较高。画面中包含 **87,832 个点**。可在本机控制台切换二维地图与三维视图。
+完成[现场检查](docs/deployment.md#现场检查)后，按 `Ctrl+C` 退出预览服务，在同一终端运行以下命令。
 
-![实机多视角重建点云，颜色对应相对高度](docs/media/environment.jpg)
+```bash
+lightRUA/.venv/bin/python -B lightRUA/server.py --enable-drive
+```
 
-单目重建可能出现空洞和虚假墙面。三维点云供观察和复盘，规划使用独立的通路与地图证据。**当前版本仍有目标越过、误匹配和碰撞风险。实机运行需要现场监护与随时可用的遥控接管。** 详见[部署前检查](docs/deployment.md#现场检查)。
+刷新 [Web 控制台](http://127.0.0.1:8060/)，在「现场导航」核对场地和任务，选择「实机任务」，按页面提示确认启动。结束后可在「任务记录」查看执行过程。
 
-## 系统架构
+> **实机安全**　单目视觉可能漏检障碍物。运行时需现场监护并保持遥控器可接管。通信中断时应在现场确认机器狗已经停稳。
 
-![中文架构图，网页下达任务，本地规划器结合视觉、长期记忆和行为树选择技能，通过导航控制器连接底盘](docs/media/architecture.svg)
+## 开发资源
 
-- **规划与执行**　优先在本地解析任务、确定指代关系。Unified Planning 处理技能前置条件，py_trees 选择执行分支，Open-RUA 调度技能并记录结果。复杂语义或图像歧义可交给千问。
-- **局部导航**　[LightNav-0.5](https://github.com/lightorigins/LightNav-0.5) 负责视觉语言导航和人物跟随。控制器利用短时轨迹与里程反馈调整方向。场地地图为重访、返程和主动观察提供路径依据。
-- **场地记忆**　分开保存目标位置、观察位置和到访记录。跨任务使用历史位置前先估计坐标变换。发现多个外观相似的目标时，保留实例区分。
-- **实验与回放**　按任务追踪模型预测、技能调用和底盘反馈。遥操样本供离线训练与分析，公开仓库不含现场数据库、遥操记录、API 密钥和模型权重。
+[部署与模型配置](docs/deployment.md) · [代码导读与离线测试](docs/development.md) · [历史回放](docs/development.md#历史回放) · [依赖与素材](docs/deployment.md#依赖与素材)
 
-## 相关项目与资料
-
-感谢 [Open-RUA](https://github.com/Open-RUA/uni-robot-agent)、[LightNav](https://github.com/lightorigins/LightNav-0.5)、[Unitree SDK2 Python](https://github.com/unitreerobotics/unitree_sdk2_python)、[py_trees](https://github.com/splintered-reality/py_trees)、[Unified Planning](https://github.com/aiplan4eu/unified-planning)、[LoTIS](https://github.com/KTH-RPL/lotis) 和 [COLMAP](https://github.com/colmap/colmap)。首页编排参考了 [Visual Navigation Transformer](https://github.com/robodhruv/visualnav-transformer) 的机器人项目展示方式。
-
-各组件的使用范围、获取方式与随附许可见[依赖与素材说明](docs/deployment.md#依赖与素材)。
+感谢 [Open-RUA](https://github.com/Open-RUA/uni-robot-agent)、[LightNav](https://github.com/lightorigins/LightNav-0.5)、[Unitree SDK2 Python](https://github.com/unitreerobotics/unitree_sdk2_python)、[py_trees](https://github.com/splintered-reality/py_trees)、[Unified Planning](https://github.com/aiplan4eu/unified-planning)、[LoTIS](https://github.com/KTH-RPL/lotis) 和 [COLMAP](https://github.com/colmap/colmap)。

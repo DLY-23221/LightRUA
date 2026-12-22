@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>实机运行记录 · LightRUA</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#153145;background:#f5f9fa;font:16px/1.5 'Microsoft YaHei','PingFang SC',sans-serif}
+main{max-width:1160px;margin:auto;padding:18px}header,.bar{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{justify-content:space-between;margin:0 0 13px}b{font:bold 30px Arial;letter-spacing:-1.6px}b span,a{color:#008577}
+header span,.hint{color:#486671}section{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+figure{margin:0;overflow:hidden;border:1px solid #d7e4e5;border-radius:17px;background:white}svg{width:100%;height:auto;display:block}
+#space{touch-action:none;cursor:grab}#space:active{cursor:grabbing}
+.bar{margin:15px 0;gap:10px}button{background:white;color:#155b5d;border:1px solid #c4dadb;border-radius:9px;padding:9px 17px;font:inherit;cursor:pointer}
+#play{background:#00796c;color:white;border-color:transparent}
+input{accent-color:#008375;min-width:90px;flex:1}p{font-size:14px;margin:12px 0}
+@media(max-width:650px){section{grid-template-columns:1fr}main{padding:9px}header{gap:4px}.bar{gap:5px}button{padding:7px 10px;font-size:14px}#space{grid-row:1}#agent{overflow:auto}#agent svg{min-width:580px}}
+</style>
+<main>
+<header><b>Light<span>RUA</span></b><span>As2-W EDU　/　多地标往返</span></header>
+<section><figure id="plan"></figure><figure id="space" tabindex="0" aria-label="三维地图，使用鼠标拖动或方向键调整视角"></figure></section>
+<div class="bar"><button id="play">暂停</button><input type="range" min="0" max="1999" value="0" aria-label="回放进度"><button id="reset">复位视角</button><button id="again">重播</button></div>
+<figure id="agent"></figure>
+<p class="hint">拖动三维地图旋转视角，滚轮缩放。地图根据实机观测重建，轨迹和技能按同一时间轴压缩回放。</p>
+</main>
+<script>
+'use strict'
+const G={"frames":[[6.82,-1.37,-0.41],[9.71,-0.44,-0.62],[11.34,0.5,-0.85],[13.18,1.56,-1.17],[14.98,2.48,-1.58],[27.53,3.07,-1.96],[32.83,3.11,-1.95],[41.13,4.0,-2.52],[42.74,4.75,-2.99],[44.41,5.57,-2.94],[46.11,6.36,-2.58],[47.91,7.39,-2.31],[49.64,8.49,-2.13],[51.45,9.29,-2.13],[52.35,9.34,-2.18],[60.2,8.96,-2.95],[61.86,8.58,-3.82],[63.51,8.22,-4.69],[64.37,8.04,-5.01],[65.25,8.02,-5.05],[75.28,7.97,-5.03],[79.06,7.86,-4.94],[82.07,8.23,-4.15],[83.72,8.7,-3.23],[86.51,9.07,-2.54],[89.47,9.1,-2.46],[92.48,8.92,-2.34],[94.6,8.87,-2.31],[97.45,7.95,-2.34],[99.06,6.96,-2.38],[100.72,5.96,-2.46],[103.65,5.06,-2.67],[105.9,4.14,-2.73],[109.06,3.27,-2.4],[111.29,2.41,-1.9],[125.65,2.11,-1.69],[127.64,1.11,-1.79],[129.27,0.21,-1.71],[131.09,-0.89,-1.58],[133.18,-1.34,-1.55],[134.41,-1.51,-1.39],[146.81,-1.5,-1.36],[151.23,-1.6,-1.24],[183.6,-1.35,-1.19],[185.52,-1.31,-1.18]],"steps":[[0.01,0],[27.54,1],[75.3,2],[183.6,3]],"skills":[[0.0,"plan_mission"],[0.01,"observe_scene"],[3.36,"navigate"],[18.44,"observe_scene"],[24.56,"observe_scene"],[27.54,"observe_scene"],[30.88,"turn_relative"],[32.83,"observe_scene"],[36.83,"navigate"],[54.16,"refresh_pose"],[54.22,"observe_scene"],[57.72,"navigate"],[67.47,"refresh_pose"],[67.59,"observe_scene"],[73.09,"observe_scene"],[75.3,"observe_scene"],[75.37,"turn_relative"],[79.06,"observe_scene"],[79.45,"route_follow"],[86.28,"observe_scene"],[86.48,"turn_relative"],[89.47,"observe_scene"],[89.66,"route_follow"],[92.4,"observe_scene"],[92.45,"turn_relative"],[94.6,"observe_scene"],[94.79,"route_follow"],[103.37,"observe_scene"],[103.61,"route_follow"],[108.83,"observe_scene"],[109.01,"route_follow"],[113.09,"observe_scene"],[123.4,"route_follow"],[136.07,"refresh_pose"],[136.09,"observe_scene"],[146.79,"turn_relative"],[151.23,"observe_scene"],[158.27,"route_follow"],[161.14,"observe_scene"],[168.82,"observe_scene"],[175.57,"observe_scene"],[179.88,"observe_scene"],[183.61,"face_landmark"]],"end":185.53,"floor":[[[-5.0,-7.375],[-5.0,-3.75],[-4.0,-3.75],[-3.75,-2.625],[-3.875,0.625],[-4.125,0.875],[-5.0,0.875],[-5.0,2.0],[-4.25,2.0],[-3.875,1.5],[-3.5,1.25],[-3.125,1.25],[-2.875,0.875],[-2.125,0.375],[-1.75,0.375],[-1.375,0.125],[0.125,0.125],[1.0,1.75],[2.0,3.0],[2.125,3.5],[2.5,3.5],[2.625,3.25],[4.625,3.25],[4.75,3.375],[4.75,5.0],[5.25,5.375],[5.25,5.875],[9.75,5.875],[9.75,5.375],[10.0,4.875],[10.375,4.5],[10.875,4.5],[10.875,-5.125],[8.875,-5.375],[8.75,-5.875],[8.25,-6.125],[8.25,-6.75],[8.125,-6.875],[6.25,-6.875],[5.375,-6.25],[4.0,-6.25],[3.75,-6.875],[3.5,-6.875],[3.25,-7.375],[2.875,-7.375],[2.25,-7.0],[2.0,-6.5],[2.0,-5.75],[1.875,-5.625],[0.875,-5.625],[0.625,-5.375],[0.0,-5.25],[-2.125,-5.25],[-2.5,-5.625],[-3.0,-6.625],[-3.25,-6.75],[-4.5,-6.75],[-4.625,-7.25]]],"walls":[[0.39,[[[5.375,5.375],[5.375,5.875],[6.125,5.875],[6.0,5.5]],[[3.75,0.5],[4.125,0.875],[4.25,1.375],[4.625,1.5],[4.625,0.875],[4.375,0.625]],[[-3.25,0.5],[-3.75,0.5],[-3.875,0.875],[-4.375,1.125],[-4.5,1.875],[-4.25,1.875],[-3.5,1.125]],[[3.0,-1.25],[3.75,-0.5],[4.75,-0.625],[4.875,-1.25],[5.5,-1.5],[5.5,-1.75],[4.875,-1.625],[3.375,-1.75],[3.125,-1.625]],[[9.75,-2.625],[9.375,-2.5],[9.5,-0.125],[10.0,-0.625],[10.375,-0.625],[10.625,0.75],[10.5,1.25],[10.0,1.75],[10.5,2.625],[10.5,3.0],[10.125,3.125],[9.625,4.25],[8.875,4.25],[9.25,4.75],[9.375,5.375],[9.625,5.375],[9.875,5.125],[9.875,4.875],[10.875,4.0],[10.875,-0.25],[10.75,-0.375],[10.875,-2.0],[10.25,-2.125],[10.125,-2.5]],[[-3.0,-2.625],[-3.125,-2.5],[-3.0,-1.5],[-3.5,-1.125],[-3.5,-0.625],[-3.25,0.125],[-2.5,0.125],[-2.0,-0.25],[-1.75,-1.375],[-2.125,-2.25],[-2.375,-2.5]],[[-3.625,-6.625],[-3.625,-6.25],[-3.0,-5.5],[-2.75,-5.5],[-2.625,-5.875],[-3.0,-6.5]],[[4.25,-5.5],[4.375,-4.875],[4.875,-4.625],[6.375,-5.5],[7.125,-5.5],[7.5,-5.125],[9.25,-5.0],[9.75,-4.75],[10.125,-4.75],[10.375,-3.875],[10.5,-3.875],[10.5,-4.25],[10.875,-4.5],[10.875,-4.875],[9.75,-5.25],[8.75,-5.375],[8.625,-5.875],[8.125,-6.0],[8.125,-6.75],[7.875,-6.5],[7.125,-6.5],[6.875,-6.75],[6.25,-6.75]],[[3.25,-7.375],[2.875,-7.375],[2.75,-7.125],[2.125,-6.75],[2.125,-6.25],[2.75,-6.25],[2.875,-6.125],[2.75,-5.5],[1.875,-5.125],[1.5,-5.125],[1.375,-5.5],[0.875,-5.5],[0.625,-5.25],[-0.125,-5.25],[-0.375,-4.875],[-0.875,-4.875],[-1.0,-4.625],[-1.375,-4.625],[-1.625,-5.0],[-1.75,-4.875],[-1.375,-4.25],[-1.125,-4.125],[3.625,-4.5],[3.625,-4.875],[3.25,-5.5],[3.375,-6.125]]]],[1,[[[5.375,5.625],[5.5,5.875],[6.125,5.875],[6.125,5.625]],[[-3.625,0.625],[-4.0,1.0],[-4.375,1.125],[-4.375,1.875],[-3.625,1.125]],[[10.875,-0.125],[10.625,0.25],[10.5,1.375],[10.125,1.5],[10.125,2.0],[10.5,2.625],[10.5,3.0],[10.125,3.125],[10.125,3.375],[9.875,3.625],[9.875,4.125],[9.375,4.625],[9.375,5.375],[9.625,5.375],[9.875,5.125],[9.875,4.875],[10.875,3.875]],[[3.125,-1.0],[3.75,-0.5],[4.75,-0.625],[4.875,-1.25],[5.25,-1.375],[5.375,-1.75],[5.0,-1.625],[4.375,-1.625],[4.25,-1.75],[3.125,-1.625]],[[-2.375,-2.375],[-2.5,-2.375],[-2.5,-1.75],[-2.875,-1.625],[-2.875,-1.375],[-3.5,-1.0],[-3.375,-0.25],[-3.125,0.125],[-2.625,0.125],[-2.0,-0.25],[-1.875,-1.5],[-2.375,-1.75]],[[9.5,-2.5],[9.375,-2.375],[9.5,-1.875],[9.375,-0.75],[9.5,-0.25],[9.75,-0.25],[9.75,-0.5],[10.375,-1.0],[10.875,-1.0],[10.875,-2.0],[10.375,-2.0],[9.875,-2.5]],[[3.5,-5.125],[3.0,-5.625],[1.875,-5.125],[1.5,-5.125],[1.375,-5.5],[0.875,-5.5],[0.625,-5.25],[-0.125,-5.25],[-0.375,-4.875],[-0.75,-4.875],[-0.75,-4.625],[-1.25,-4.5],[-1.25,-4.375],[-0.375,-4.25],[1.0,-4.5],[3.125,-4.5],[3.5,-4.625]],[[-3.5,-6.625],[-3.625,-6.25],[-3.125,-5.625],[-2.75,-5.625],[-2.75,-6.125],[-3.0,-6.5]],[[4.25,-5.5],[4.375,-4.875],[5.125,-4.75],[5.375,-5.0],[5.375,-5.75],[5.5,-5.875],[6.125,-5.875],[6.25,-6.0],[7.125,-5.875],[7.25,-6.25],[7.625,-6.25],[7.75,-5.75],[7.25,-5.625],[7.375,-5.25],[8.125,-5.0],[9.375,-5.0],[10.125,-4.75],[10.375,-4.25],[10.375,-3.875],[10.5,-3.875],[10.5,-4.25],[10.875,-4.625],[10.5,-5.0],[9.375,-5.125],[8.75,-5.375],[8.625,-5.875],[8.25,-5.875],[8.0,-6.25],[7.0,-6.5],[6.875,-6.75],[6.25,-6.75],[5.125,-5.875],[4.5,-5.75]],[[3.25,-7.375],[3.0,-7.375],[2.625,-7.0],[2.25,-6.875],[2.125,-6.625],[2.25,-6.25],[3.25,-6.125],[3.25,-6.75],[3.375,-6.875]]]],[1.7,[[[10.875,0.0],[10.625,0.25],[10.5,1.25],[10.0,1.75],[10.5,2.625],[10.5,3.0],[10.125,3.125],[10.125,3.375],[9.875,3.625],[9.875,4.5],[9.375,5.0],[9.5,5.375],[9.875,5.125],[9.875,4.625],[10.875,4.0]],[[-3.25,-1.25],[-3.5,-1.0],[-3.25,0.125],[-2.625,0.125],[-2.25,-0.375],[-2.25,-0.75],[-2.625,-1.25]],[[3.5,-1.625],[3.5,-1.125],[3.875,-0.5],[4.75,-0.625],[4.875,-1.25],[5.125,-1.375],[5.125,-1.625],[4.375,-1.625],[4.25,-1.75]],[[10.75,-2.0],[10.625,-1.5],[10.875,-1.0],[10.875,-2.0]],[[3.375,-5.25],[3.125,-5.625],[1.875,-5.125],[1.5,-5.125],[1.25,-5.5],[0.875,-5.5],[0.625,-5.25],[-0.125,-5.25],[-0.25,-4.875],[0.125,-4.625],[1.25,-4.625],[1.375,-4.75],[2.75,-4.625],[3.375,-4.875]],[[5.375,-5.75],[4.375,-5.625],[4.25,-5.125],[4.5,-4.875],[5.0,-5.0],[5.375,-5.375]],[[7.375,-5.625],[7.375,-5.375],[7.75,-5.125],[9.375,-5.0],[9.875,-4.75],[10.25,-4.75],[10.375,-4.25],[10.875,-4.625],[10.75,-4.875],[10.125,-5.125],[8.875,-5.25],[8.625,-5.5],[8.625,-5.875],[8.25,-5.875],[8.0,-6.25],[7.75,-6.25],[7.75,-5.75]],[[-3.625,-6.625],[-3.625,-6.25],[-3.125,-5.875],[-3.0,-6.5]],[[5.625,-6.25],[5.625,-6.0],[7.125,-6.0],[7.125,-6.5],[6.75,-6.5],[6.5,-6.75],[6.25,-6.75],[6.0,-6.375]],[[3.25,-7.375],[3.0,-7.375],[2.625,-7.0],[2.25,-6.875],[2.125,-6.625],[2.25,-6.25],[3.125,-6.25],[3.25,-6.375]]]]]}
+const font='Microsoft YaHei, 微软雅黑, PingFang SC, Noto Sans CJK SC, sans-serif'
+const teal='#008579',blue='#4359c8',ink='#112f41'
+const r=x=>Math.round(x*10)/10
+const labels={plan_mission:'解析任务',observe_scene:'观察场景',navigate:'接近目标',refresh_pose:'更新位姿',turn_relative:'调整朝向',route_follow:'路线跟踪',face_landmark:'恢复朝向'}
+const fmt=t=>t<27.54?t/27.54*.22:t<75.3?.22+(t-27.54)/47.76*.30:t<183.6?.52+(t-75.3)/108.3*.35:t<185.5?.87+(t-183.6)*.04:.95
+const label=(x,y,s,w=21,c=ink,b=500,a='start')=>`<text x="${x}" y="${y}" fill="${c}" font-size="${w}" font-weight="${b}" text-anchor="${a}">${s}</text>`
+const anim=(attr,data,mode='linear')=>{
+ let d=new Map([[0,data[0][1]],...data.map(([t,v])=>[+fmt(t).toFixed(5),v]),[1,data.at(-1)[1]]])
+ return `<animate attributeName="${attr}" keyTimes="${[...d.keys()].join(';')}" values="${[...d.values()].join(';')}" calcMode="${mode}" dur="20s" repeatCount="indefinite"/>`
+}
+function svg(w,h,body,title){
+ return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="${font}"><title>${title}</title>${body}</svg>`
+}
+function maps(vol,angle=0.29,elev=.77,zoom=1){
+ const a=vol?angle:0, e=vol?elev:Math.PI/2,k=(vol?38:43)*zoom
+ const depth=([x,y])=>(x-3.5)*Math.sin(a)-(y+1.7)*Math.cos(a)
+ const P=(p,z=0)=>[r(380+k*((p[0]-3.5)*Math.cos(a)+(p[1]+1.7)*Math.sin(a))),r((vol?306:291)+k*(depth(p)*Math.sin(e)-z*Math.cos(e)))]
+ const line=(points,attr='')=>`<path d="M${points.join('L')}Z" ${attr}/>`
+ const plane=(pts,z,attr)=>line(pts.map(v=>P(v,z)),attr)
+ let out=`<defs><pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#b0c9ce"/></pattern><clipPath id="room">`+G.floor.map(pts=>plane(pts,0)).join('')+`</clipPath><clipPath id="area"><rect x="0" y="72" width="760" height="441"/></clipPath></defs><rect width="760" height="570" rx="22" fill="#eef5f6"/><g clip-path="url(#area)"><rect width="760" height="570" fill="url(#dots)"/>`
+ const solid=(pts,h,side,top)=>{
+   let s=''
+   if(vol){
+   pts.map((v,i)=>[v,pts[(i+1)%pts.length]]).sort((p,q)=>depth(p[0])+depth(p[1])-depth(q[0])-depth(q[1])).forEach(([v,u])=>{
+    let face=(P(v)[0]<P(u)[0])?side[0]:side[1]
+    if(Math.abs(v[0]-u[0])<Math.abs(v[1]-u[1])) face=side[2]
+    s+=line([P(v,h),P(u,h),P(u,-.16),P(v,-.16)],`fill="${face}" stroke="${face}" stroke-width="0.8"`)
+   })}
+   return s+plane(pts,h,`fill="${top}" stroke="${vol?'#e4ffff':side[1]}" stroke-width="1.2" stroke-linejoin="round"`)
+ }
+ for(let f of G.floor)out+=solid(f,0,['#a8c5ca','#c0d6da','#96b9c1'],'#ffffff')
+ out+='<g clip-path="url(#room)" stroke="#d6e6e8" stroke-width="1">'
+ for(let i=-12;i<=12;i++)out+=`<path d="M${P([-15,i])}L${P([15,i])}M${P([i,-15])}L${P([i,15])}"/>`
+ out+='</g>'
+ G.walls.forEach(([z,polys],i)=>{
+ for(const poly of [...polys].sort((p,q)=>depth(p[0])-depth(q[0])))out+=solid(poly,z,['#6494a1','#508090','#325a71'],(vol?['#c6e1e1','#9bcbc8','#77b7b5']:['#b4ced5','#7196a6','#456979'])[i])
+ })
+ const samples=G.frames.map(([t,x,y])=>[t,...P([x,y],.025)])
+ const trace=(samples,color,back)=>{
+ const ps=samples.map(([t,x,y])=>[x,y])
+ let d=0, lengths=ps.map(([x,y],i)=>i?d+=Math.hypot(ps[i-1][0]-x,ps[i-1][1]-y):0)
+ const path=`M${ps.join('L')}`
+ return `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${path}" stroke="white" stroke-width="10" opacity=".92"/><path d="${path}" stroke="${color}" stroke-width="5" opacity=".38" ${back?'stroke-dasharray="6 7"':''}/><path d="${path}" stroke="${color}" stroke-width="6" stroke-dasharray="${d+2}" stroke-dashoffset="0">${anim('stroke-dashoffset',samples.map(([t],i)=>[t,r(d-lengths[i])]))}</path></g>`
+ }
+ out+=trace(samples.slice(0,21),teal,false)+trace(samples.slice(20),blue,true)
+ out+='</g>'
+ const mark=(i,s,dx,dy,col)=>{
+ const [,x,y]=samples[i],w=s.length*20+20;dx=Math.max(w/2+6-x,Math.min(754-w/2-x,dx));dy=Math.max(86-y,Math.min(500-y,dy))
+ return `<g transform="translate(${x} ${y})"><path d="M0 0L${dx} ${dy}" stroke="${col}" stroke-width="2"/><circle r="8.2" fill="white" stroke="${col}" stroke-width="4"/><rect x="${dx-w/2}" y="${dy-18}" width="${w}" height="35" rx="9" fill="${col}"/>${label(dx,dy+7,s,19,'#fff',600,'middle')}</g>`
+ }
+ out+=mark(0,'出发',-42,-47,teal)+mark(44,'结束',-39,49,blue)+mark(5,'绿植立柱',11,-64,ink)+mark(20,'灭火器',vol?64:69,vol?16:33,ink)
+ for(let i=0;i<2;i++)out+=`<circle cx="${samples[0][1]}" cy="${samples[0][2]}" r="${i?10:19}" fill="#ff852d" ${i?'stroke="white" stroke-width="4"':'opacity=".38"'}>${anim('cx',samples.map(([t,x])=>[t,x]))}${anim('cy',samples.map(([t,x,y])=>[t,y]))}</circle>`
+ out+=label(26,47,'实机运行记录',28,ink,700)+label(730,46,vol?'3D  ·  空间视图':'2D  ·  环境地图',23,teal,600,'end')
+ out+=`<path d="M30 541h40" stroke="${teal}" stroke-width="5"/><path d="M155 541h40" stroke="${blue}" stroke-width="5" stroke-dasharray="9 5"/>`+label(82,548,'去程',21)+label(207,548,'返程',21)+label(730,548,vol?'旋转视角 ↗':'俯视投影',20,'#406273',500,'end')
+ return svg(760,570,out,'实机运行记录')
+}
+function panel(){
+ // 折叠短暂的连续观测，按技能启动时间更新高层阶段。
+ const states=[[0,'任务规划',0]]
+ for (const [i,[t,id]] of G.skills.entries()) {
+   if(t<.1 || id==='plan_mission')continue
+   const stage=G.steps.filter(([start])=>start<=t+.01).at(-1)?.[1]??0
+   const next=G.skills[i+1]?.[0]??G.end
+   if(next-t<1.5 && stage===states.at(-1)[2])continue
+   const skill=id==='observe_scene' && stage===2 && t>=161?'核对起点':
+       id==='observe_scene' && (stage===0&&t>15||stage===1&&t>65)?'核对地标':labels[id]
+   if(skill!==states.at(-1)[1]||stage!==states.at(-1)[2])states.push([t,skill,stage])
+ }
+ states.push([G.end,'结束',4])
+ const skills={'任务规划':['Open-RUA','拆分指令，建立任务顺序'],'观察场景':['视觉感知','根据当前视角定位地标'],'核对地标':['场地记忆','关联当前地点与任务目标'],'接近目标':['LightNav','根据前视画面更新局部轨迹'],'更新位姿':['视觉定位','更新当前观察位置'],'调整朝向':['运动控制','执行转向并读取航向反馈'],'路线跟踪':['路线导航','沿已知通路接近出发点'],'核对起点':['场地记忆','核对起点位置与参照场景'],'恢复朝向':['运动控制','调整至出发时的朝向'],'结束':['任务记录','记录最终状态']}
+ const change=fn=>anim('opacity',states.map(([t,s,i])=>[t,+fn(s,i)]),'discrete')
+ let out=`<rect width="1400" height="366" rx="24" fill="#0d2637"/><circle cx="51" cy="50" r="7" fill="#59ebc4"/>`
+ out+=label(76,60,'Agent  执行回放',30,'#efffff',700)+label(1350,59,'多地标往返',25,'#96c7cd',500,'end')
+ const nodes=['前往绿植立柱','前往灭火器','返回起点','恢复朝向']
+ nodes.forEach((name,i)=>{
+ let x=43+i*337
+ if(i<3)out+=`<path d="M${x+300} 144h35m-10-7 10 7-10 7" fill="none" stroke="#68949f" stroke-width="3"/>`
+ out+=`<g transform="translate(${x},96)"><rect width="300" height="96" rx="14" fill="#1a394d"/><g opacity="0">${change((s,k)=>k>i)}<rect width="300" height="96" rx="14" fill="#184b4c"/></g><g opacity="${i?0:1}">${change((s,k)=>k===i)}<rect width="300" height="96" rx="14" fill="#057d73" stroke="#55f6ce" stroke-width="2.5"/></g><circle cx="45" cy="48" r="21" fill="#0d2637"/>${label(45,56,i+1,22,'#c4fff1',600,'middle')}${label(84,58,name,28,'#f2ffff',600)}<g opacity="0">${change((s,k)=>k>i)}<circle cx="45" cy="48" r="21" fill="#4ae5bb"/><path d="M35 48l7 7 13-14" stroke="#113947" stroke-width="4" fill="none"/></g></g>`
+ })
+ out+=label(46,263,'当前技能',23,'#a2c0cc',500)
+ for(const [key,[module,action]] of Object.entries(skills)){
+ out+=`<g opacity="${key==='任务规划'?1:0}">${change(s=>key===s)}${label(187,265,key,31,'#65f0cd',700)}${label(415,263,module,25,'#d1fff4',600)}${label(628,263,action,26,'#f3ffff')}<path d="M382 235v34M590 235v34" stroke="#487086" stroke-width="2"/></g>`
+ }
+ out+=`<path d="M46 321H1354" stroke="#30566a" stroke-width="6" stroke-linecap="round"/><path d="M46 321H1354" stroke="#50e1bd" stroke-width="6" stroke-linecap="round" stroke-dasharray="1308" stroke-dashoffset="1308"><animate attributeName="stroke-dashoffset" values="1308;0" dur="20s" repeatCount="indefinite"/></path>`
+ return svg(1400,366,out,'Agent 执行回放')
+}
+
+const $=id=>document.querySelector(id)
+let yaw=.29,pitch=.77,mag=1,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,time=0,last=performance.now(),drag=null
+const box=$('#space'),slider=$('input')
+$('#agent').innerHTML=panel()
+$('#plan').innerHTML=maps(false)
+let scenes
+function paint(){
+ box.innerHTML=maps(true,yaw,pitch,mag).replace('旋转视角 ↗','拖动旋转')
+ scenes=[...document.querySelectorAll('svg')]
+ for(const s of scenes){s.pauseAnimations();s.setCurrentTime(time)}
+}
+function sync(){
+ slider.value=Math.floor(time*100)
+ for(const s of scenes)s.setCurrentTime(time)
+}
+function update(){ $('#play').textContent=playing?'暂停':'播放' }
+function tick(now){
+ if(playing){time=(time+Math.min(.1,(now-last)/1000))%20;sync()}
+ last=now;requestAnimationFrame(tick)
+}
+function rotate(x,y){yaw+=x; pitch=Math.max(.3,Math.min(1.53,pitch+y));paint()}
+box.onpointerdown=e=>{box.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY]}
+box.onpointermove=e=>{if(!drag)return;rotate((e.clientX-drag[0])*.009,(e.clientY-drag[1])*.007);drag=[e.clientX,e.clientY]}
+box.onlostpointercapture=box.onpointercancel=box.onpointerup=()=>drag=null
+box.onwheel=e=>{e.preventDefault();mag=Math.min(1.58,Math.max(.66,mag*Math.exp(-e.deltaY*.001)));paint()}
+box.onkeydown=e=>{const v={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,.1],ArrowDown:[0,-.1]}[e.key];if(v){e.preventDefault();rotate(...v)}}
+$('#reset').onclick=()=>{yaw=.29;pitch=.77;mag=1;paint()}
+$('#play').onclick=()=>{playing=!playing;update()}
+slider.oninput=()=>{playing=false;time=slider.value/100;update();sync()}
+$('#again').onclick=()=>{time=0;playing=true;sync();update()}
+paint(); update(); requestAnimationFrame(tick)
+</script>
+</html>

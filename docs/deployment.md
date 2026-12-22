@@ -1,14 +1,14 @@
-# 从本地演练到 As2-W EDU
+# As2-W EDU 部署指南
 
 [项目首页](../README.md) · [开发与测试](development.md)
 
-只想体验任务流程，按首页的[快速开始](../README.md#快速开始)运行即可。下面从仓库根目录 `LightRUA/` 出发。Linux 文件名区分大小写，里面的 `lightRUA/` 存放控制台和任务引擎。
+先按[模拟演练](../README.md#模拟演练)安装控制台环境。以下命令默认从仓库根目录 `LightRUA/` 执行。子目录 `lightRUA/` 存放控制台和任务引擎。
 
 ## 三个独立环境
 
 | 路径 | 用途 | 使用条件 |
 | --- | --- | --- |
-| `lightRUA/.venv/bin/python` | Web 控制台、本地规划、CPU 视觉模块 | Python 3.11，演练只需这一套 |
+| `lightRUA/.venv/bin/python` | Web 控制台、本地规划、CPU 视觉模块 | Python 3.11，支持模拟演练 |
 | `.venv/bin/python` | LightNav、vLLM 和可选 LoTIS 进程 | 启动现场推理时准备 |
 | `.venv-sdk/bin/python` | 相机、里程和底盘接口 | 实机使用，可用 `LIGHTRUA_SDK_PYTHON` 指向已有环境 |
 
@@ -31,7 +31,7 @@ test -f LightNav-0.5/checkpoints/LightNav-0.5/eval_config.json
 
 [补丁](../patches/flashinfer-warmup.patch)使启动脚本可以关闭一次额外的 FlashInfer 预热。如果 `apply --check` 报错，先核对上游 `vllm_utils.py` 是否已变更或已包含此选项。不要对不匹配的版本强行应用。
 
-[启动脚本](../serve_lightnav.py)面向项目使用的 8 GB 显存设备。它使用语言层 FP8、视觉层 BF16、eager 模式、单请求、2,048 token 上下文和 0.25 GiB 固定 KV 缓存。它会在临时目录调整历史采样，原权重目录保持不变。其他 GPU 的可用显存、FP8 支持和推理延迟需要单独测试。
+[启动脚本](../serve_lightnav.py)提供 8 GB 显存参考配置。它使用语言层 FP8、视觉层 BF16、eager 模式、单请求、2,048 token 上下文和 0.25 GiB 固定 KV 缓存。它会在临时目录调整历史采样，原权重目录保持不变。其他 GPU 的可用显存、FP8 支持和推理延迟需要单独测试。
 
 控制台优先连接 `127.0.0.1:8050`，需要时会从根目录的 `.venv` 拉起推理进程。单独排查模型时，可以手动运行以下命令，等待日志出现 `READY`。
 
@@ -63,7 +63,7 @@ PY
 
 ## 可选的千问视觉与语义服务
 
-演练无需凭据。现场任务涉及复杂指令、陌生场景或目标消歧时可能发出云端请求，上传指令、关键帧和必要的参考图并消耗 API 额度。只在允许上传现场信息的情况下配置。模型常量见 [adapters.py](../lightRUA/adapters.py)，当前为 `qwen3.8-flash`，请确认所在账号已开通相应服务。
+模拟演练无需凭据。现场任务涉及复杂指令、陌生场景或目标消歧时可能发出云端请求，上传指令、关键帧和必要的参考图并消耗 API 额度。只在允许上传现场信息的情况下配置。模型常量见 [adapters.py](../lightRUA/adapters.py)，当前为 `qwen3.8-flash`，请确认所在账号已开通相应服务。
 
 使用密钥管理器注入 `DASHSCOPE_API_KEY`，或在启动控制台的 Bash 终端临时输入。输入内容不会回显，也不会作为命令文本保存。
 
@@ -82,7 +82,7 @@ export DASHSCOPE_API_KEY
 3. 使用「只读预览」查看模型预测与任务分解。预览会使用已配置的推理服务，禁用底盘运动。检查日志中是否有断流、目标混淆或模型不匹配。
 4. 仅在准备实际运行且有人全程监护时，退出预览进程，再用 `lightRUA/.venv/bin/python -B lightRUA/server.py --enable-drive` 启动。核对任务后在网页确认。出现异常立即用遥控器接管并确认实机静止。通信中断时网页无法确认停车结果。
 
-**启动参数很重要。** 本版省略模式参数时也开放实机入口。只做开发、回放或诊断时始终显式使用 `--read-only`。控制台仅监听回环地址，请勿转发为公网控制接口。
+**运行模式**　省略模式参数时默认开放实机入口。开发、回放或诊断时请显式使用 `--read-only`。控制台仅监听回环地址，请勿转发为公网控制接口。
 
 ## 可选本地模型
 
@@ -92,7 +92,7 @@ export DASHSCOPE_API_KEY
 | --- | --- |
 | DINOv2 小型 INT8 地点检索 | `bash offline/vision/fetch.sh dino` |
 | YOLO-World 与 CLIP 文本编码 | `bash offline/vision/fetch.sh world` |
-| Depth Anything V2 Small 点云渲染 | `sh offline/environment/fetch.sh`，另有 `uint8` 变体 |
+| Depth Anything V2 Small 深度估计 | `sh offline/environment/fetch.sh`，另有 `uint8` 变体 |
 | NanoTrack 视觉跟踪 | `sh offline/nanotrack/fetch.sh` |
 | stella_vslam 离线对照 | `bash offline/stella/build.sh`，需要 CMake、C++17、OpenCV 开发包、Eigen、yaml-cpp、spdlog、SQLite、SuiteSparse、nlohmann-json 及 curl |
 
@@ -112,10 +112,10 @@ git -C .runtime/lotis/dinov3 checkout 6876159a11b4df116f30f667f8c9888617df0751
 .venv/bin/python -B fetch_lotis.py
 ```
 
-再从 [Meta 官方申请页面](https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/)获取 DINOv3 ViT-B/16 LVD-1689M，将 `dinov3_vitb16_pretrain*.pth` 放入 `.runtime/lotis/`。已有授权的用户也可参考 [replay_route.py](../lightRUA/replay_route.py) 中的 Hugging Face 目录加载方式。公开仓库不分发这两套权重。
+再从 [Meta 官方申请页面](https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/)获取 DINOv3 ViT-B/16 LVD-1689M，将 `dinov3_vitb16_pretrain*.pth` 放入 `.runtime/lotis/`。已有授权的用户也可参考 [replay_route.py](../lightRUA/replay_route.py) 中的 Hugging Face 目录加载方式。
 
 ## 依赖与素材
 
 - [LightNav 的随附许可](../patches/LightNav-LICENSE.txt)对应补丁所涉及的上游项目。完整 LightNav、机器人 SDK、模型与第三方研究仓库由使用者分别安装。
-- 控制台内置 [Leaflet](../lightRUA/static/vendor/leaflet.LICENSE.txt) 和 [Three.js](../lightRUA/static/vendor/three.LICENSE.txt) 的前端构建产物。重建方式见 [build.sh](../lightRUA/offline/environment/build.sh)。
-- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。控制台截图来自本项目演练。路线图与点云图取自不同的实机记录，未附现场原图。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。
+- 控制台使用 [Leaflet](../lightRUA/static/vendor/leaflet.LICENSE.txt) 和 [Three.js](../lightRUA/static/vendor/three.LICENSE.txt) 的前端构建产物。重建方式见 [build.sh](../lightRUA/offline/environment/build.sh)。
+- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。控制台截图来自模拟演练。二维地图、三维地图和 Agent 时间轴来自同一次实机运行。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。

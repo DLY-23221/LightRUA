@@ -548,7 +548,7 @@
     $("#fieldCount").textContent = "";
     resetAssessment();
     picker.hidden = true;
-    $("#fieldResult").textContent = s.active ? "任务结束后可查看回放。" : "当前场地暂无新版实机记录。";
+    $("#fieldResult").textContent = s.active ? "任务结束后可查看回放。" : "当前场地暂无实机运行记录。";
     if (s.active) return;
     try {
       const items = await api("field-runs");

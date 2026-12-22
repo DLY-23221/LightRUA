@@ -30,7 +30,7 @@ SEARCH = [("door", "原地环视"), ("door", "返回最后目击点"), ("door", 
 def scenario(text, first):
     if not text.strip():
         raise ValueError("请输入任务。")
-    unsupported = "离线演练支持会议室、讲台、跟随黑衣人或红衣人。请选一个示例。"
+    unsupported = "模拟演练支持会议室、讲台、跟随黑衣人或红衣人。请选一个示例。"
     person = re.search(r"(黑|红)(?:色)?(?:衣服|衣|外套|上衣)(?:的)?人", text)
     if re.search(r"别|不|停止|取消|禁止|暂停|哪|吗|？|[?]", text) or (
         "红" in text and "黑" in text
@@ -55,9 +55,9 @@ def scenario(text, first):
         raise ValueError(unsupported)
     if "会议室" in text:
         route = ROOM.copy()
-        if any(k in text for k in ("回来", "返回", "回到", "往返", "再去", "重访")):
+        if any(k in text for k in ("回来", "返回", "回到", "往返", "再去", "再带我去", "重访")):
             route += RETURN
-        if any(k in text for k in ("再去", "重访", "再走")):
+        if any(k in text for k in ("再去", "再带我去", "重访", "再走")):
             route += REVISIT
         return "会议室", route, ""
     elif "讲台" in text:
@@ -91,7 +91,7 @@ class Mission:
                     "preview_step",
                     {
                         "name": "preview_step",
-                        "description": "执行一个离线演练步骤",
+                        "description": "执行一个模拟演练步骤",
                         "input_schema": {
                             "type": "object",
                             "properties": {

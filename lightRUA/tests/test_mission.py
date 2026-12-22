@@ -18,6 +18,14 @@ class Missions(unittest.TestCase):
         self.m.tick()
         return self.m.snapshot()
 
+    def test_guided_revisit(self):
+        self.m.command("start", "找到一间会议室，回来，再带我去刚才找到的那间会议室。")
+        for _ in range(20):
+            state = self.advance()
+        self.assertEqual(state["status"], "done")
+        path = state["path"]
+        self.assertEqual([p for p in path if p in ("room", "start")][-3:], ["room", "start", "room"])
+
     def test_roundtrip(self):
         self.m.command("start", "找一间会议室，回来，然后再去一次")
         for _ in range(20):

@@ -112,7 +112,7 @@ function page(name) {
     btn.classList.toggle("selected", btn.dataset.page === name),
   );
   $("#title").textContent = title[name];
-  $(".preview").textContent = name === "live" ? "现场监护" : "模拟预览";
+  $(".preview").textContent = name === "live" ? "现场监护" : "模拟演练";
   $("#stop").lastChild.textContent =
     name === "live" ? "停止现场任务" : "停止演练";
   if (name === "live") window.refreshLive?.();
@@ -249,7 +249,7 @@ function render(s) {
       ? s.events.slice(-4).reverse()
       : [
           { time: stamp, message: "本地任务服务已连接，等待指令" },
-          { time: stamp, message: "Open-RUA 工具已加载 · 模拟预览" },
+          { time: stamp, message: "Open-RUA 工具已加载 · 模拟演练" },
         ]
     ).map((e) => logEntry(e, s.events.length ? "任务" : "系统")),
   );
