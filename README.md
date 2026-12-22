@@ -25,7 +25,7 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
   <img src="docs/media/map-3d.gif" width="49%" alt="控制台三维环境地图，显示实机采集的彩色点云和导航轨迹">
 </p>
 
-控制台按实机记录回放前视画面、底盘反馈和 Agent 的任务进度。右侧高亮当前步骤，下方显示发给 LightNav 的局部指令和速度建议。
+实机运行前视画面、底盘反馈和工作流程。
 
 <p align="center"><img src="docs/media/navigation.webp" width="100%" alt="多目标导航控制台回放，从前视相机观察目标接近、返程与朝向恢复"></p>
 
@@ -33,7 +33,7 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 
 > 一直跟随穿深色牛仔裤的人。
 
-左侧显示机器狗的行走轨迹和底盘反馈，右侧记录 Agent 在持续跟随与停车观察之间的切换。
+左侧显示机器狗的行走轨迹和底盘反馈，右侧记录 Agent 工作流。
 
 <p align="center">
   <img src="docs/media/tracking.gif" width="49%" alt="人物跟随期间的实机轨迹、平移速度和转角">
