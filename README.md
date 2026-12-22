@@ -33,12 +33,9 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 
 > 一直跟随穿深色牛仔裤的人。
 
-左侧显示机器狗的行走轨迹和底盘反馈，右侧记录 Agent 工作流。
+左侧显示机器狗的前视 RGB 画面和底盘反馈，右侧记录 Agent 工作流。
 
-<p align="center">
-  <img src="docs/media/tracking.gif" width="49%" alt="人物跟随期间的实机轨迹、平移速度和转角">
-  <img src="docs/media/tracking-agent.gif" width="49%" alt="同一时段的跟随任务、LightNav 推理结果和状态日志">
-</p>
+<p align="center"><img src="docs/media/tracking.webp" width="100%" alt="人物跟随实机回放，展示前视 RGB 关键帧、底盘反馈、跟随指令与推理记录"></p>
 
 ## 系统架构
 
