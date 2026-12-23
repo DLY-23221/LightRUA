@@ -44,7 +44,7 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 
 <p align="center"><img src="docs/media/reconstruction.webp" width="100%" alt="环绕展示实机采集的室内彩色点云，可从不同方向观察通道、立柱和绿植"></p>
 
-这段彩色点云由机器狗行进时采集的前视 RGB 画面重建而成。LightRUA 使用 [PyCOLMAP](lightRUA/mapping.py) 匹配不同视角下的特征点，估计相机位姿和稀疏三维结构，再结合底盘里程恢复场景尺度。随后，系统利用稀疏点的深度校准 Depth Anything V2 的单目深度估计，将像素投影到三维空间。经过[多视角一致性检查与体素融合](lightRUA/environment.py)，本次重建保留了 **87,832 个彩色点**。
+LightRUA 使用 [PyCOLMAP](lightRUA/mapping.py) 匹配不同视角下的特征点，估计相机位姿和稀疏三维结构，再结合底盘里程恢复场景尺度。随后，系统利用稀疏点的深度校准 Depth Anything V2 的单目深度估计，将像素投影到三维空间。经过[多视角一致性检查与体素融合](lightRUA/environment.py)，得到三维地图。
 
 ## 系统架构
 
