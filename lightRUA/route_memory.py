@@ -171,10 +171,18 @@ def approach(db, site, goal, pose, image_x, registrations):
         or not 0 <= image_x <= 1000
     ):
         return
+    # Read-only replay can also open databases from before review support.
+    rejected = set()
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='rejected_visits'"
+    ).fetchone():
+        rejected = set(
+            db.execute("SELECT run,step FROM rejected_visits WHERE site=?", (site,))
+        )
     centers = []
     for ref, t in registrations.items():
         rows = db.execute(
-            """select distinct f.id,f.x,f.y,json_extract(e.data,'$.goal')
+            """select distinct f.id,f.x,f.y,json_extract(e.data,'$.goal'),json_extract(e.data,'$.step')
             from route_frames f join run_events e on f.run=e.run and f.site=e.site
             and f.node=json_extract(e.data,'$.node')
             where f.site=? and f.run=? and f.event='place' and json_valid(e.data) and json_extract(e.data,'$.kind')='verified'""",
@@ -182,8 +190,10 @@ def approach(db, site, goal, pose, image_x, registrations):
         )
         places = [
             t.point(x, y)
-            for _, x, y, name in rows
-            if isinstance(name, str) and key(name) == key(goal)
+            for _, x, y, name, step in rows
+            if (ref, step) not in rejected
+            and isinstance(name, str)
+            and key(name) == key(goal)
         ]
         if len(places) > 1:
             return

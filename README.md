@@ -36,9 +36,15 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 左侧显示机器狗的行走轨迹和底盘反馈，右侧记录 Agent 工作流。
 
 <p align="center">
-  <img src="docs/media/tracking.gif" width="49%" alt="人物跟随期间的实机轨迹、平移速度和转角">
+  <img src="docs/media/tracking.gif" width="49%" alt="人物跟随期间的实机轨迹、前视 RGB 画面和底盘反馈">
   <img src="docs/media/tracking-agent.gif" width="49%" alt="同一时段的跟随任务、LightNav 推理结果和状态日志">
 </p>
+
+### 三维重建
+
+<p align="center"><img src="docs/media/reconstruction.webp" width="100%" alt="环绕展示实机采集的室内彩色点云，可从不同方向观察通道、立柱和绿植"></p>
+
+这段彩色点云由机器狗行进时采集的前视 RGB 画面重建而成。LightRUA 使用 [PyCOLMAP](lightRUA/mapping.py) 匹配不同视角下的特征点，估计相机位姿和稀疏三维结构，再结合底盘里程恢复场景尺度。随后，系统利用稀疏点的深度校准 Depth Anything V2 的单目深度估计，将像素投影到三维空间。经过[多视角一致性检查与体素融合](lightRUA/environment.py)，本次重建保留了 **87,832 个彩色点**。
 
 ## 系统架构
 

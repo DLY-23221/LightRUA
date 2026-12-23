@@ -105,6 +105,30 @@ class ReviewRequest(BaseModel):
     through: int = Field(gt=0)
 
 
+class FeedbackClock(threading.Thread):
+    """Independent of HTTP, UI rendering and cloud requests. No catch-up bursts."""
+
+    def __init__(self, live):
+        super().__init__(name="lightRUA-feedback", daemon=True)
+        self.live = live
+        self.closed = threading.Event()
+
+    def run(self):
+        while not self.closed.is_set():
+            start = time.monotonic()
+            try:
+                self.live.tick()
+            except Exception as exc:
+                with self.live.lock:
+                    self.live.finish(f"反馈时钟异常 · {type(exc).__name__}，请核实停车")
+            period = 0.025 if self.live.active and self.live.driving else 0.08
+            self.closed.wait(max(0.0, start + period - time.monotonic()))
+
+    def close(self):
+        self.closed.set()
+        self.join()
+
+
 def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
     @asynccontextmanager
     async def lifespan(app):
@@ -120,10 +144,11 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
             while True:
                 control.expire()
                 m.tick()
-                live.tick()
                 await asyncio.sleep(0.08)
 
         timer = asyncio.create_task(advance())
+        clock = FeedbackClock(live)
+        clock.start()
         if prewarm:
 
             def warm():
@@ -144,6 +169,7 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
         try:
             yield
         finally:
+            clock.close()
             timer.cancel()
             with suppress(asyncio.CancelledError):
                 await timer

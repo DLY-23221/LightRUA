@@ -16,6 +16,7 @@ DEFAULT_SPEED_SCALE = 0.3
 sys.path[:0] = [str(ROOT / ".as2w-deps"), str(NAV / "src")]
 os.environ.setdefault("CYCLONEDDS_HOME", str(ROOT.parent / ".local/cyclonedds"))
 
+from lightRUA.navtrace import Trace, decode
 from lightnav.traj_vocab import diff_from_abs
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize
 from unitree_sdk2py.go2.video.video_client import VideoClient
@@ -69,7 +70,7 @@ def stop_motion(sport):
             raise SystemExit("未确认停车，请立即用遥控器接管。")
 
 
-def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCALE, *, continuous=False):
+def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCALE, *, continuous=False, trace=None):
     dt = info["waypoint_dt_s"]
     task = info["task"]
     mode = "DRIVE" if sport is not None else "PREVIEW"
@@ -81,6 +82,7 @@ def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCA
     confirmed_once = False
     seq = replies = predictions = 0
     tick = time.monotonic()
+    captured = None
     while True:
         # A single session preserves frame order. Only one prediction is in flight.
         while replies < seq:
@@ -98,6 +100,10 @@ def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCA
             now = time.monotonic()
             gap = "" if previous_prediction is None else f"  gap={(now - previous_prediction)*1000:.0f}ms"
             previous_prediction = now
+            if trace and captured is not None:
+                trace("prediction", seq=data["seq"], age_ms=round((now-captured)*1000),
+                      prediction=dict(ms=data["latency_ms"], stop=data["stop"],
+                                      waypoints=(data.get("actions") or {}).get("actions"), **decode(data)))
             visibility = ""
             if task == "tracking":
                 visible = data.get("visible")
@@ -111,6 +117,8 @@ def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCA
                     confirmed_once = False
                     if following:
                         stop_motion(sport)
+                        if trace:
+                            trace("brake")
                     if following or predictions == 1:
                         print("WAIT  停车等待，继续观察。", flush=True)
                     following = False
@@ -144,15 +152,19 @@ def run(ws, camera, instruction, info, sport=None, speed_scale=DEFAULT_SPEED_SCA
                 rc = sport.Move(*command)
                 if rc != 0:
                     raise RuntimeError(f"Move rc={rc}")
+                if trace:
+                    trace("request", speed=command)
         if sport is None and task == "vlnce" and predictions == 5:
             return
 
         rc, jpeg = camera.GetImageSample()
         if rc != 0 or not jpeg:
             raise RuntimeError(f"GetImageSample rc={rc}, bytes={len(jpeg or [])}")
+        received = time.monotonic()
         image = base64.b64encode(bytes(jpeg)).decode("ascii")
         send(ws, "next", seq=seq, image=image, instruction=instruction if pending is None else "")
         if pending is None:
+            captured = received
             pending = seq
         seq += 1
         tick = max(tick + dt, time.monotonic())
@@ -163,12 +175,23 @@ def execute(camera, instruction, sport, speed_scale, task="vlnce", *, continuous
     # A new connection keeps any pending frame replies in the previous session.
     with connect("ws://127.0.0.1:8050", proxy=None, compression=None) as ws:
         info = start_session(ws, task)
+        trace = None
         try:
-            run(ws, camera, instruction, info, sport, speed_scale, continuous=continuous)
+            if sport is not None and sys.stdin.isatty():
+                trace = Trace(ROOT / "lightRUA/.runtime/baseline")
+                print(f"运行记录 {trace.path}", flush=True)
+                trace("segment", task=task, instruction=instruction, scale=speed_scale)
+            run(ws, camera, instruction, info, sport, speed_scale, continuous=continuous, trace=trace)
         except KeyboardInterrupt:
             print("\n已中断当前任务。", flush=True)
         finally:
-            stop_motion(sport)
+            try:
+                stop_motion(sport)
+                if trace:
+                    trace("brake")
+            finally:
+                if trace:
+                    trace.close()
 
 
 def interactive(camera, sport, speed_scale, task="vlnce", *, continuous=False):

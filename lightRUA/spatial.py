@@ -324,6 +324,9 @@ class SpatialMap:
         CREATE TABLE IF NOT EXISTS sfm_maps(site TEXT,run TEXT,info TEXT,features BLOB,ply BLOB,preview TEXT,PRIMARY KEY(site,run));
         CREATE TABLE IF NOT EXISTS map_registration(site TEXT,run TEXT,reference TEXT,x REAL,y REAL,yaw REAL,pairs TEXT,PRIMARY KEY(site,run,reference));
         CREATE TABLE IF NOT EXISTS map_aliases(site TEXT,frame INTEGER,anchor INTEGER,PRIMARY KEY(site,frame));
+        CREATE TABLE IF NOT EXISTS rejected_visits(
+            site TEXT,run TEXT,step INTEGER,node INTEGER,reason TEXT NOT NULL,
+            PRIMARY KEY(site,run,step));
         CREATE TABLE IF NOT EXISTS map_rays(site TEXT,run TEXT,step INTEGER,goal TEXT,stamp REAL,x REAL,y REAL,angle REAL,PRIMARY KEY(site,run,step,goal,stamp));
         CREATE TABLE IF NOT EXISTS map_anchors(site TEXT,run TEXT,frame INTEGER,node INTEGER,coords BLOB,descriptors BLOB,PRIMARY KEY(site,frame));
         CREATE INDEX IF NOT EXISTS anchor_lookup ON map_anchors(site,node,frame);
@@ -527,7 +530,10 @@ class SpatialMap:
                 if trip == run:
                     continue
                 for i, name, x, y, a in self.db.execute(
-                    "SELECT step,goal,x,y,angle FROM map_rays WHERE site=? AND run=? ORDER BY stamp DESC",
+                    """SELECT step,goal,x,y,angle FROM map_rays m WHERE site=? AND run=?
+                    AND NOT EXISTS (SELECT 1 FROM rejected_visits r
+                        WHERE r.site=m.site AND r.run=m.run AND r.step=m.step)
+                    ORDER BY stamp DESC""",
                     (site, trip),
                 ):
                     if goal_key(name) == goal_key(goal):

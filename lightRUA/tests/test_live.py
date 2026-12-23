@@ -401,8 +401,9 @@ class Routine(unittest.TestCase):
             r.sent = True
 
         with (
+            # A continuous fake camera, independent of model initialization time.
+            patch.object(c.camera, "latest", side_effect=lambda: (time.monotonic(),photo)),
             patch("live.paired_pose", return_value=Pose(0,0,0)),
-            patch.object(r, "frame", side_effect=lambda: (time.monotonic(), photo)),
             patch.object(r, "ask", side_effect=vision),
             patch.object(r, "segment", side_effect=segment),
         ):

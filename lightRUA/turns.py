@@ -65,7 +65,7 @@ _FACE = re.compile(
 
 _INITIAL = re.compile(
     r"(?P<home>(?:(?:回到|返回)(?:本次)?起点|回来))(?:处)?(?:然后|之后|后|并|再|最后|原地|停下|停稳|[，,。])*"
-    r"(?:以|回到|恢复到|恢复|转回|保持|面向|朝向|调整到|转到)?(?:最初|初始|出发时|起始|原来)(?:的)?"
+    r"(?:以|回到|恢复到|恢复|转回|保持|面向|朝向|调整到|转到)?(?:最初|初始|出发(?:时)?|起始|原来)(?:的)?"
     r"(?:朝向|方向|航向)(?:并|后|，)?(?:停下来|停下|停止|停稳|停车)?[。.!！]*$"
 )
 
@@ -104,7 +104,8 @@ def _bind_face(text, result):
         if home is None or any(
             s["kind"] != "go"
             or not re.search(
-                r"(?:初始|起始|出发时|最初|原来)(?:的)?(?:朝向|方向|航向)", s["goal"]
+                r"(?:初始|起始|出发(?:时)?|最初|原来)(?:的)?(?:朝向|方向|航向)",
+                s["goal"],
             )
             for s in result[home + 1 :]
         ):
@@ -142,6 +143,8 @@ def compile_turns(text, steps):
     for step in steps:
         if step["kind"] == "help":
             return [step]
+    if steps and steps[0].get("native_instruction"):
+        return _bind_face(text, steps)
     source = _parts(text)
     result = []
     for step in steps:

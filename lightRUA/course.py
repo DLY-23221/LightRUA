@@ -336,3 +336,120 @@ class LocalCourse:
                 return [vx, vy, round(w + vx * (2 * math.sin(err) + side), 4)]
             x0, y0, h0 = x1, y1, h1
         return None
+
+
+class ContinuousCourse(LocalCourse):
+    """Reconcile a new forward arc with capture-time odometry, never queue velocities."""
+
+    def __init__(self):
+        super().__init__()
+        self.last_command = None
+
+    def discard(self):
+        self.last_command = self.path = self.previous_arc = None
+        self.refresh = False
+        self.attenuation = 1.0
+
+    def command(self, pred, row, guide=None):
+        if pred["stop"]:
+            self.__init__()
+            return [0.0, 0.0, 0.0]
+        path = pred["waypoints"]
+        new = path is not self.path
+        speed = super().command(pred, row, guide)
+        # A one-token pivot followed immediately by a forward, unwinding
+        # arc is often held for a full inference. Average only its turn;
+        # never turn a near-stationary prediction into forward motion.
+        if (
+            speed
+            and row
+            and self.mode == "单次模型动作"
+            and len(path) >= 5
+            and math.hypot(*speed[:2]) < 0.025
+            and abs(speed[2]) > 0.65
+            and path[1][0] > 0.09
+            and path[3][0] > 0.34
+            and abs(path[1][2]) <= abs(path[0][2]) + 0.06
+            and path[4][2] * math.copysign(1, speed[2]) < abs(path[0][2]) - 0.08
+            and not pred.get("apos_state") in ("rot_left", "rot_right")
+        ):
+            self.mode = "短转向融合"
+            vx, vy, w = speed
+            heading = sum(h for x, y, h in path[:3]) / 3
+            speed = [
+                vx,
+                vy,
+                round(
+                    math.copysign(
+                        min(abs(w), max(0.0, heading * math.copysign(1, w))), w
+                    ),
+                    4,
+                ),
+            ]
+        if not self.refresh or speed is None or not row or "t" not in row:
+            self.last_command = None
+            return speed
+        capture = pred.get("capture_pose")
+        if new and capture is not None:
+            # Same coordinate frame as the image. Project before using even
+            # the first command, which may arrive several feedback ticks late.
+            # A large pivot during inference makes lateral residuals in the
+            # old camera frame unreliable. Retain longitudinal progress,
+            # soften heading feedback relative to the new prediction.
+            self.origin = capture
+            speed = super().command(pred, row, guide)
+            if speed is None:
+                self.last_command = None
+                return None
+        vx, vy, w = speed
+        origin = self.origin
+        pose = Pose.from_row(row)
+        along = (pose.x - origin.x) * math.cos(origin.yaw) + (
+            pose.y - origin.y
+        ) * math.sin(origin.yaw)
+        if self.mode == "局部轨迹反馈" and gradual_arc(path) and vx > 0:
+            # Average the local tangent change over a short forward window.
+            # Waypoint time is model time. Use observed progress at the deployed pace.
+            knots = [(0.0, 0.0)] + [(x, h) for x, _, h in path]
+
+            def heading(x):
+                for (a, h), (b, k) in zip(knots, knots[1:]):
+                    if b > x:
+                        return h + wrap(k - h) * max(0, x - a) / (b - a)
+                return knots[-1][1]
+
+            x = max(0.0, along)
+            end = min(knots[-1][0], x + min(0.42, vx))
+            if end - x > 0.08:
+                curve = vx * wrap(heading(end) - heading(x)) / (end - x)
+                raw = pred["speed"][2]
+                if abs(curve) <= 0.95 and raw * curve >= 0:
+                    w += 0.55 * (curve - raw)
+        if capture is not None and self.mode == "局部轨迹反馈":
+            raw = pred["speed"][2]
+            w = raw + max(-0.16, min(0.16, w - raw))
+        # Only forward, compatible arcs may share a transition. Avoid pulling
+        # velocity into STOP, pivot, braking, reversal or a new episode.
+        last = self.last_command
+        now = row["t"]
+        if last and 0 < now - last[0] <= 0.65 and vx > 0.05 and last[1] > 0.05:
+            dt = min(now - last[0], 0.1)
+
+            def slew(old, target, rate):
+                return old + max(-rate * dt, min(rate * dt, target - old))
+
+            if (
+                abs(w) < 0.65
+                and abs(last[3]) < 0.65
+                and abs(vy) < 0.15
+                and abs(last[2]) < 0.15
+            ):
+                # Light filtering at the odometry rate suppresses repeated
+                # small sign changes without integrating stale commands.
+                w = slew(
+                    last[3], last[3] + (w - last[3]) * (1 - math.exp(-dt / 0.065)), 2.4
+                )
+                vy = slew(last[2], vy, 0.85)
+                vx = min(vx, last[1] + dt * 1.2)
+        self.last_command = now, vx, vy, w
+        return [round(v, 4) for v in (vx, vy, w)]

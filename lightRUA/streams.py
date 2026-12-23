@@ -11,6 +11,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from navtrace import decode
 from PIL import Image
 from websockets.protocol import State
 from websockets.sync.client import connect
@@ -123,6 +124,21 @@ def embodiment(task):
     return body
 
 
+def sample_history(frames, prev, stamp, *, stationary=False):
+    """Cover the gap at up to 10 Hz instead of keeping a burst at the end."""
+    valid = [f for f in frames if max(prev, stamp - 0.75) < f[0] < stamp]
+    limit = min(4, max(1, round((stamp - prev) * 10) - 1))
+    if stationary:
+        limit = 1
+    if len(valid) <= limit:
+        return valid
+    targets = [prev + (stamp - prev) * (i + 1) / (limit + 1) for i in range(limit)]
+    chosen = set()
+    for t in targets:
+        chosen.add(min(range(len(valid)), key=lambda i: abs(valid[i][0] - t)))
+    return [valid[i] for i in sorted(chosen)]
+
+
 class Navigator:
     def __init__(self, task):
         self.ws = connect(
@@ -197,7 +213,9 @@ class Navigator:
             raise ValueError("STOP 标志错误")
         speed = [0, 0, 0]
         points = None
-        if not d["stop"]:
+        diag = decode(d)
+        stop = d["stop"] or diag["apos_state"] in ("stop", "wait")
+        if not stop:
             points = d["actions"]["actions"]
             if len(points) != self.horizon or any(
                 len(row) != 3 or not all(math.isfinite(k) for k in row)
@@ -207,9 +225,10 @@ class Navigator:
             # First absolute waypoint is already relative to current pose.
             speed = [round(0.3 * v / self.dt, 4) for v in points[0]]
         return dict(
-            stop=d["stop"],
+            stop=stop,
+            model_stop=d["stop"],
             waypoints=points,
-            visible=d.get("visible"),
+            **diag,
             speed=speed,
             ms=round(d.get("latency_ms", 0)),
         )

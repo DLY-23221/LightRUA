@@ -88,8 +88,10 @@ class Track:
         self.record = None
         self.fault = ""
         self.generation = 0
+        self.fault_age_ms = None
 
     def fail(self, reason):
+        self.fault_age_ms = None
         self.generation += 1
         self.rows.clear()
         self.route_tail.clear()
@@ -212,7 +214,9 @@ class Track:
 
     def check(self, now):
         if self.rows and now - self.rows[-1]["t"] > MAX_AGE:
+            age_ms = round(1000 * (now - self.rows[-1]["t"]))
             self.fail("里程断流")
+            self.fault_age_ms = age_ms
 
     def ready(self, now):
         return self.view(now)["still"] and all(

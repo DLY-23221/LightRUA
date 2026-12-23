@@ -140,7 +140,7 @@ def display(db, site, run, robot, plan, plan_kind, intersect):
             )
             if len(result["clouds"]) >= 3:
                 break
-    names = dict(db.execute("SELECT id,name FROM places WHERE site=?", (site,)))
+    names = dict(db.execute("SELECT id,name FROM named_places WHERE site=?", (site,)))
     nodes = {}
     for trip, t in frames.items():
         points = {}
@@ -168,7 +168,10 @@ def display(db, site, run, robot, plan, plan_kind, intersect):
                 result["paths"].append(dict(a=a, b=b, points=[points[i] for i in keys]))
         groups = defaultdict(list)
         for step, goal, x, y, angle in db.execute(
-            "SELECT step,goal,x,y,angle FROM map_rays WHERE site=? AND run=? ORDER BY stamp DESC",
+            """SELECT step,goal,x,y,angle FROM map_rays m WHERE site=? AND run=?
+            AND NOT EXISTS (SELECT 1 FROM rejected_visits r
+                WHERE r.site=m.site AND r.run=m.run AND r.step=m.step)
+            ORDER BY stamp DESC""",
             (site, trip),
         ):
             groups[step, goal].append(t.ray(x, y, angle))

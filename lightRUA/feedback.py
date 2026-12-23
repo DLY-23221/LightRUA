@@ -4,6 +4,7 @@ import json
 import math
 import threading
 import time
+from collections import deque
 
 from odometry import TESTING, Track
 from streams import HERE, INTERFACE, SDK, subprocess, terminate
@@ -18,6 +19,25 @@ class Feedback:
         self.expected_stop = None
         self.motion_seen = False
         self.command_since = None
+        # A reader must keep taking timestamped samples while the UI or map
+        # holds the control lock. Only the lock owner may consume the FIFO.
+        self.pending = deque()
+
+    def drain(self, now):
+        while self.pending:
+            proc, r = self.pending[0]
+            if proc is self.proc and r["t"] > now:
+                break
+            self.pending.popleft()
+            if proc is not self.proc:
+                continue
+            self.track.add(r)
+            if (
+                self.command_since is not None
+                and r["t"] >= self.command_since
+                and (r["speed"] > 0.03 or r["omega"] > 0.07)
+            ):
+                self.motion_seen = True
 
     def start(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -36,14 +56,14 @@ class Feedback:
                 if not line.startswith(b"SPORT "):
                     continue
                 r = json.loads(line[6:])
-                with self.lock:
-                    if self.proc is not p:
-                        return
-                    self.track.add(r)
-                    if self.command_since is not None and (
-                        r["speed"] > 0.03 or r["omega"] > 0.07
-                    ):
-                        self.motion_seen = True
+                if self.proc is not p:
+                    return
+                self.pending.append((p, r))
+                if self.lock.acquire(blocking=False):
+                    try:
+                        self.drain(time.monotonic())
+                    finally:
+                        self.lock.release()
         except (OSError, ValueError, KeyError, TypeError):
             pass
         finally:
@@ -71,6 +91,7 @@ class Feedback:
         self.motion_seen = False
 
     def guard(self, now):
+        self.drain(now)
         tr = self.track
         if (
             self.trip is None
@@ -113,6 +134,7 @@ class Feedback:
                     self.track.save()
 
     def check(self, now):
+        self.drain(now)
         self.track.check(now)
         if self.expected_stop is None:
             return

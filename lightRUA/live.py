@@ -11,6 +11,7 @@ import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import httpx
@@ -22,7 +23,8 @@ import adapters
 import instance
 import route_memory
 from atlas import transforms
-from course import LocalCourse
+from course import ContinuousCourse
+from navtrace import Sightings
 from drive import Motor
 from exploration import bearing
 from feedback import TESTING, Feedback
@@ -35,9 +37,11 @@ from navigation import (
     approach_angle,
     corridor_check,
     departure_angle,
+    defer_pivot,
     departure_overlap,
     disputed_side,
     landmark_goal,
+    reference_conflict,
 )
 from planner import (
     InvalidDecision,
@@ -71,7 +75,7 @@ from spatial import (
     simplify_return,
     smooth_corridor,
 )
-from streams import INTERFACE, Camera, Engines
+from streams import INTERFACE, Camera, Engines, sample_history
 from teaching import Teaching
 from trail import (
     Guide,
@@ -88,6 +92,16 @@ from turns import Turn, compile_turns, pure_turn
 ZERO = [0, 0, 0]
 MAX_FRAME_AGE_S = 0.65
 NEW_VIEW = "视角已更新。重新定位当前目标，不能用旧图证明到达。"
+
+
+class EndpointReview(NamedTuple):
+    step: int
+    first_stamp: float
+    generation: int
+    pose: Pose
+    after: float
+    location: tuple[int, int] | None = None
+    range_source: str = "semantic"
 
 
 def link_up():
@@ -202,12 +216,25 @@ class LegContext:
     def __init__(self, key, pose, frames, nav=None):
         self.nav = nav
         self.stationary = None
+        self.verified_next = None
+        self.stop_only = False
         self.key = key
         self.pose = pose
         self.frames = tuple(frames)[-16:]
 
     def seed(self, key, pose, stamp, jpeg):
-        if key != self.key or not self.frames or pose is None:
+        if key != self.key or self.stop_only:
+            if not (
+                self.verified_next is not None
+                and self.stationary
+                and self.nav
+                and self.nav.alive
+                and key[:3] == (self.verified_next, self.key[1], "go")
+                and key[0] == self.key[0] + 1
+                and self.key[2] == "go"
+            ):
+                return ()
+        if not self.frames or pose is None:
             return ()
         if len(self.frames) < 8 and not (self.nav and self.nav.alive):
             return ()
@@ -442,7 +469,9 @@ class Live:
                             "feedback_fault",
                             reason=detail,
                             mode=view["mode"],
-                            age_ms=view["age_ms"],
+                            age_ms=view["age_ms"]
+                            if view["age_ms"] is not None
+                            else track.fault_age_ms,
                             generation=track.generation,
                             expected_generation=self.feedback.trip,
                         )
@@ -871,6 +900,7 @@ class Run(threading.Thread):
         self.watch_guide = None
         self.waiting_fork = None
         self.watch_visual = self.visual_leg = False
+        self.visual_hint = None
         self.observation_pose = None
         self.observation_rgb = None
         self.pending_rays = []
@@ -912,8 +942,12 @@ class Run(threading.Thread):
         self.direct_maps = {}
         self.pivot_maps = {}
         self.growth = None
+        self.growth_origin = None
         self.pending_approach = None
         self.box_flow = self.aim_pixel = None
+        self.edge_watch = self.edge_view = None
+        self.park_scale = False
+        self.park_box = False
         self.park_check = old.park_check if old else None
         self.park_watch = None
         self.local_range_stamp = None
@@ -961,6 +995,10 @@ class Run(threading.Thread):
             steps.insert(0, dict(kind="revisit", goal=goal))
             saved[goal] = home
         for s in steps:
+            if s.get("native_instruction"):
+                # Recovery from disk must not replay a traversal from a different pose.
+                s.pop("native_instruction")
+                s.pop("dispatched", None)
             if s["kind"] == "face":
                 s.setdefault("home", j.start)
                 if s.get("initial") or landmark_goal(s["target"]) in saved:
@@ -1196,7 +1234,12 @@ class Run(threading.Thread):
                 c.cloud["background"] += 1
             else:
                 self.mark(
-                    ("千问拆解任务" if name == "plan" else "停车核验画面")
+                    (
+                        {
+                            "plan": "千问拆解任务",
+                            "translate_route": "千问翻译连续路线",
+                        }.get(name, "停车核验画面")
+                    )
                     + f" · 第 {c.calls} 次请求 · {model}"
                 )
         started = time.monotonic()
@@ -1384,7 +1427,9 @@ class Run(threading.Thread):
             kind = j.current["kind"]
             ex = self.executive
             if ex.step != j.index:
-                self.close_continuation()
+                if not self.continuation or self.continuation.verified_next != j.index:
+                    self.close_continuation()
+                self.visual_hint = None
                 ex.enter(j.index, j.current)
                 self.memory.clear()
                 self.block_candidate = None
@@ -1410,6 +1455,36 @@ class Run(threading.Thread):
             if self.search_phase == "B":
                 dest = self.person["last"]
             self.await_stop()
+            if j.current.get("native_instruction") and not j.current.get("dispatched"):
+                ex.state = "连续导航"
+                skill = self.tree.choose(j.index, route=False, visible=True)
+                if not skill:
+                    return "连续导航技能不可用"
+                self.visual_leg = True
+                self.record(
+                    "skill_plan",
+                    skill=skill,
+                    plan=self.tree.board.plan,
+                    continuous=True,
+                )
+                result = self.tree.execute(
+                    j.index,
+                    lambda name: self.tools.call(name, j.current["native_instruction"]),
+                )
+                if (
+                    self.sent
+                    or self.stops
+                    or result == "recheck_course"
+                    or j.current.get("dispatched")
+                ):
+                    j.current["dispatched"] = True
+                    self.checkpoint()
+                    recheck = "连续路线已结束，仅核对末站，不重复先前途经动作"
+                else:
+                    retries += 1
+                    if retries >= 3:
+                        return "连续路线未启动，请检查模型与最新画面"
+                continue
             if self.stops >= 3 and not recheck:
                 recheck = "LightNav 连续 STOP，核验是否确实到达"
             ex.state = "恢复" if recheck else "核验" if j.confirmed else "定位"
@@ -1449,7 +1524,12 @@ class Run(threading.Thread):
                     continue
                 return "未找回原地标，已停车，未切换到远处候选"
             if self.parked_goal() and action != "arrived":
+                repeated = bool(
+                    j.confirmed and self.local_range_stamp == j.confirmed[1]
+                )
                 j.confirmed = None
+                if repeated:
+                    return "停车后两帧的目标或位置不一致，本段未完成"
                 ex.retries["近处静止核验"] += 1
                 if ex.retries["近处静止核验"] >= 2:
                     return "近处仍无法确认原目标，已停车，任务未完成"
@@ -1847,6 +1927,17 @@ class Run(threading.Thread):
                     retries, recheck = 0, None
                     continue
                 if action == "arrived" and kind == "go":
+                    if (
+                        not j.confirmed
+                        and obs.get("scale_confirmed")
+                        and self.sent
+                        and not match
+                    ):
+                        # First view is provisional. Do not create a node or link
+                        # until the next independent observation agrees.
+                        j.confirmed = (None, stamp)
+                        self.mark("等待新画面独立确认目标身份")
+                        continue
                     if j.confirmed and not match:
                         # Two independent arrivals at a stable stop; no historical ID required.
                         match = j.confirmed[0]
@@ -1875,6 +1966,12 @@ class Run(threading.Thread):
                     and not dest
                 ):
                     self.here = c.db.save(self.site, obs["scene"], jpeg, self.here)
+                    if (
+                        j.confirmed
+                        and j.confirmed[0] is None
+                        and obs.get("scale_confirmed")
+                    ):
+                        j.confirmed = (self.here, j.confirmed[1])
                 if not j.start:
                     j.start = self.here
                     self.checkpoint()
@@ -1911,6 +2008,19 @@ class Run(threading.Thread):
                         )
                         c.index = j.index
                         self.checkpoint()
+                        leg = self.continuation
+                        if (
+                            kind == "go"
+                            and not j.done
+                            and j.current["kind"] == "go"
+                            and leg
+                            and leg.key[0] == j.index - 1
+                            and leg.key[2] == "go"
+                            and leg.nav
+                            and leg.nav.alive
+                            and c.authorized
+                        ):
+                            leg.verified_next = j.index
                         self.mark("双帧核验通过 · " + j.steps[j.index - 1]["goal"])
                     else:
                         self.mark("等待另一帧独立核验")
@@ -2155,7 +2265,11 @@ class Run(threading.Thread):
 
     def approach_view(self, pose, generation):
         hint = self.map_hint(pose, generation)
-        if not hint or self.view_steps.get(self.j.index, 0) >= 2:
+        if (
+            not hint
+            or not hint.get("observer")
+            or self.view_steps.get(self.j.index, 0) >= 2
+        ):
             return None
         guide = viewpoint(self.trail.points, pose, hint["observer"])
         if not guide and self.sfm_refs and hint.get("source") == "aligned":
@@ -2191,6 +2305,8 @@ class Run(threading.Thread):
         with self.c.lock:
             self.check()
             self.park_check = (self.j.index, self.c.feedback.track.generation)
+            self.park_scale = source == "visual_growth"
+            self.park_box = source == "box_flow"
             if self.approach_watch and not self.approach_watch.review_only:
                 self.park_watch = self.approach_watch
             else:
@@ -2201,34 +2317,124 @@ class Run(threading.Thread):
             self.record("near_brake", source=source)
             self.mark("已接近目标，停车核对本体，不再向前试探")
 
+    def request_target_view(self, stamp, generation, pose, ray, reason):
+        with self.c.lock:
+            self.check()
+            self.trail.bind(self.c.feedback.track.generation)
+            if (
+                self.route_hit
+                or not self.c.authorized
+                or generation != self.trail.generation
+            ):
+                return False
+            self.edge_view = (self.j.index, generation, pose, ray)
+            self.route_hit = self.approach_due = True
+            self.brake()
+            self.record(
+                "edge_review", stamp=stamp, ray=ray, pose=vars(pose), reason=reason
+            )
+            self.mark(
+                "原目标接近视野边缘，停车重新观察"
+                if reason == "edge"
+                else "接近过程中丢失目标，停车按最后方位重新观察"
+            )
+            return True
+
     def check_growth(self, stamp, jpeg):
         self.aim_pixel = None
+        if self.watch_visual and self.edge_watch and not self.route_hit and self.sent:
+            with self.c.lock:
+                self.check()
+                track = self.c.feedback.track
+                generation = track.generation
+                self.trail.bind(generation)
+                pose = paired_pose(track, stamp)
+            ray = self.edge_watch.update(stamp, jpeg, pose)
+            if ray is not None:
+                return self.request_target_view(stamp, generation, pose, ray, "edge")
         if (
             not self.watch_visual
             or not (self.growth or self.box_flow)
             or self.route_hit
         ):
             return False
+
         # CPU only, outside the control lock. One archived input per prediction.
-        hit = self.growth and self.growth.update(stamp, jpeg)
-        source = "visual_growth"
+        def turn_shift(tracker):
+            return instance.turn_shift(
+                self.approach_frames,
+                self.j.index,
+                self.trail.generation,
+                tracker.stamp,
+                stamp,
+            )
+
+        tracking = self.growth and not self.growth.lost
+        hit = tracking and self.growth.update(
+            stamp, jpeg, shift=turn_shift(self.growth)
+        )
+        if tracking and self.growth.lost:
+            self.record(
+                "growth_lost",
+                stamp=stamp,
+                component=self.growth.last,
+                frames=self.growth.count,
+            )
+            if (
+                self.sent
+                and not self.approach_watch
+                and self.j.index not in self.approach_checks
+                and (not self.box_flow or self.box_flow.lost)
+            ):
+                bearing_hint = self.growth.lost_bearing(
+                    self.approach_frames,
+                    self.j.index,
+                    self.trail.generation,
+                    stamp,
+                    self.growth_origin,
+                )
+                if bearing_hint:
+                    return self.request_target_view(
+                        stamp, self.trail.generation, *bearing_hint, "lost"
+                    )
+        source = "visual_edge" if hit and self.growth.edge else "visual_growth"
         if self.box_flow:
-            center = self.box_flow.update(stamp, jpeg)
+            was_tracking = not self.box_flow.lost
+            shift = turn_shift(self.box_flow)
+            center = self.box_flow.update(stamp, jpeg, shift=shift)
+            if was_tracking and self.box_flow.lost:
+                self.record(
+                    "box_lost",
+                    stamp=stamp,
+                    box=self.box_flow.box.tolist(),
+                    frames=self.box_flow.count,
+                    shift=shift,
+                )
             if center is not None:
                 if self.box_flow.count >= 3:
                     self.aim_pixel = center
                 if self.box_flow.near and not hit:
                     hit, source = True, "box_flow"
-        elif self.growth and not self.growth.lost and self.growth.count >= 3:
+            elif self.box_flow.review_on_loss and not hit:
+                hit, source = True, "box_loss"
+        elif (
+            self.growth
+            and not self.growth.lost
+            and self.growth.strong
+            and self.growth.count >= 3
+        ):
             self.aim_pixel = self.growth.last[0]
         if hit and self.sent:
             with self.c.lock:
                 self.check()
                 if not self.route_hit:
                     self.park_goal(source)
-                    if source == "box_flow":
+                    if source in ("box_flow", "box_loss"):
                         self.record(
-                            "box_expansion", stamp=stamp, box=self.box_flow.box.tolist()
+                            "box_expansion",
+                            stamp=stamp,
+                            box=self.box_flow.box.tolist(),
+                            source=source,
                         )
                         return True
                     self.record(
@@ -2236,12 +2442,17 @@ class Run(threading.Thread):
                         stamp=stamp,
                         seed=self.growth.seed,
                         component=self.growth.last,
+                        edge=self.growth.edge,
+                        rapid_expansion=self.growth.rapid_expansion,
+                        frames=self.growth.count,
                     )
             return True
         return False
 
     def prepare_approach(self, obs):
+        self.edge_watch = self.edge_view = None
         self.growth = None
+        self.growth_origin = None
         self.pending_approach = None
         self.box_flow = self.aim_pixel = None
         self.approach_watch = None
@@ -2318,23 +2529,45 @@ class Run(threading.Thread):
                     self.pending_rgb.append((self.site, self.trail.id, stamp, seed))
             self.box_flow = instance.BoxFlow.start(seed, obs)
             if self.box_flow:
+                self.growth_origin = self.hint_pose
                 self.record("box_watch", box=self.box_flow.box.tolist())
             self.growth = instance.Growth.start(
                 seed, obs.get("target_x"), obs.get("base_y")
             )
             if self.growth:
-                self.record("growth_watch", seed=self.growth.seed)
+                self.growth_origin = self.hint_pose
+                self.record(
+                    "growth_watch", seed=self.growth.seed, origin=vars(self.hint_pose)
+                )
+            elif (
+                not self.box_flow
+                and not self.approach_watch
+                and self.j.index not in self.approach_checks
+                and not obs.get("base_y")
+                and obs.get("proximity") == "distant"
+            ):
+                self.edge_watch = instance.EdgeWatch.start(
+                    seed, obs.get("target_x"), self.hint_pose
+                )
+                if self.edge_watch:
+                    self.record(
+                        "edge_watch",
+                        seed=self.edge_watch.seed,
+                        origin=vars(self.hint_pose),
+                    )
 
     def observe_approach(self):
         # A geometry cue only creates an observation boundary. No acceptance
         # or change of target, and no continuation of the old predictions.
-        self.close_continuation()
+        if not (self.continuation and self.continuation.stop_only):
+            self.close_continuation()
         self.await_stop()
         stamp, image = self.frame_after(self.frame()[0])
         with self.c.lock:
             self.check()
             self.approach_checks.add(self.j.index)
             watch, self.approach_watch = self.approach_watch, None
+            edge, self.edge_view = self.edge_view, None
             track = self.c.feedback.track
             self.trail.bind(track.generation)
             pose = paired_pose(track, stamp)
@@ -2343,15 +2576,35 @@ class Run(threading.Thread):
                 self.reference = image
                 self.hint_pose = pose
                 return
-            if not watch or not self.c.authorized or not pose:
+            if not self.c.authorized or not pose:
                 return
-            angle = round(math.degrees(watch.angle(pose)))
+            if edge:
+                index, generation, last, ray = edge
+                if (
+                    index != self.j.index
+                    or generation != track.generation
+                    or last.distance(pose) > 0.35
+                    or abs(math.remainder(last.yaw - pose.yaw, math.tau))
+                    > math.radians(15)
+                    or not track.view(time.monotonic())["still"]
+                ):
+                    return
+                angle = round(math.degrees(math.remainder(ray - pose.yaw, math.tau)))
+                turn = 10 <= abs(angle) <= 35
+                self.record("edge_view", pose=vars(pose), degrees=angle, turn=turn)
+            elif watch:
+                angle = round(math.degrees(watch.angle(pose)))
+                turn = watch.distance(pose) > 1 and 25 <= abs(angle) <= 110
+                self.record(
+                    "approach_review", xy=watch.xy, pose=vars(pose), degrees=angle
+                )
+            else:
+                return
             self.j.confirmed = None
-            self.record("approach_review", xy=watch.xy, pose=vars(pose), degrees=angle)
             self.reference = image
             self.hint_pose = pose
-        if watch.distance(pose) > 1 and 25 <= abs(angle) <= 110:
-            self.mark("已接近记忆地标，转向观察原目标")
+        if turn:
+            self.mark("转向观察原目标")
             self.tools.call("turn_relative", angle)
 
     def route_failure(self):
@@ -2400,9 +2653,18 @@ class Run(threading.Thread):
             # A turn in place is not evidence of a blocked connection.
             # First update the measured heading; allow one attempt per edge.
             edge = (self.j.index, guide.path[guide.target].id)
+            homing = isinstance(guide, HomeGuide)
+            blocked = homing and self.grid.home_obstructed(pose, end.pose)
+            retarget = (
+                homing
+                and guide.replan
+                and not blocked
+                and guide.path[0].pose.distance(end.pose) - guide.best >= 1.0
+                and abs(guide.hint(pose)["turn_deg"]) >= 35
+            )
             if (
-                self.rotated
-                and not (isinstance(guide, HomeGuide) and guide.replan)
+                (retarget or (self.rotated and not (homing and guide.replan)))
+                and not blocked
                 and not self.grid_deviation
                 and not self.exit_conflict
                 and edge not in self.reoriented
@@ -2414,16 +2676,25 @@ class Run(threading.Thread):
                 self.route_attempts += 1
                 self.rotated = self.route_hit = False
                 self.stops = guide.turns = self.executive.alignments = 0
+                if homing:
+                    guide.replan = False
+                    guide.last_instruction = guide.last_progress = pose
+                    guide.best = pose.distance(end.pose)
                 self.close_continuation()
                 self.route_miss = None
                 self.j.confirmed = self.c.hint = self.hint = None
                 self.record(
                     "route_reorient",
+                    retarget_home=retarget,
                     frame=edge[1],
                     pose=vars(pose),
                     attempt=self.route_attempts,
                 )
-                self.mark("原地转向未前进，先更新航向，保留通路")
+                self.mark(
+                    "返程已偏离目标方向，按当前位置重新对准起点"
+                    if retarget
+                    else "原地转向未前进，先更新航向，保留通路"
+                )
                 return NEW_VIEW
             self.route_attempts += 1
             target = guide.lookahead(pose, 0.75)
@@ -2432,7 +2703,11 @@ class Run(threading.Thread):
                 pose.x + 0.65 * math.cos(angle),
                 pose.y + 0.65 * math.sin(angle),
             )
-            if isinstance(guide, HomeGuide) and guide.replan:
+            if (
+                homing
+                and (guide.replan or self.rotated or blocked)
+                and not self.exit_conflict
+            ):
                 # Divergence is not proof that the route toward HOME is blocked.
                 # Keep the measured way back open and plan from the latest pose.
                 excluded = None
@@ -2463,6 +2738,10 @@ class Run(threading.Thread):
                     samples=len(rows),
                     pose=vars(pose),
                 )
+            elif self.rotated and not self.exit_conflict:
+                # A second pivot still isn't evidence of an obstacle ahead.
+                excluded = None
+                self.grid.rejoin(track.route_tail, pose)
             else:
                 self.grid.exclude(excluded)
             candidate = None
@@ -2548,6 +2827,7 @@ class Run(threading.Thread):
         c, ex = self.c, self.executive
         with c.lock:
             self.check()
+            planning_started = time.monotonic()
             if (
                 not self.drive
                 or not c.authorized
@@ -2715,6 +2995,13 @@ class Run(threading.Thread):
             self.location_candidate = self.j.confirmed = ex.pending_aim = None
             ex.landmark.independent = False
             ex.state = "停车重规划"
+            now = time.monotonic()
+            self.record(
+                "recovery_timing",
+                strategy=strategy,
+                lock_ms=round((now - planning_started) * 1000, 2),
+                beat_age_ms=round((now - c.last_beat) * 1000) if c.last_beat else None,
+            )
             self.mark(ex.state + " · " + reason)
         self.close_continuation()
         self.await_stop()
@@ -2935,6 +3222,32 @@ class Run(threading.Thread):
             handoff = ex.handoff_view(pose, generation)
             if handoff:
                 return handoff
+            # Use an explicit egocentric search sector only at handoff. A
+            # relation such as "the chair to the right of the door" is not
+            # a direction from the robot. Never infer a translation here.
+            if (
+                pose
+                and ex.departure
+                and ex.exit_landmark
+                and self.j
+                and not ex.landmark.last_ray
+                and not ex.translation_requested
+                and not ex.look_attempts
+                and self.j.current["kind"] == "go"
+            ):
+                start, epoch = ex.departure
+                sector = re.match(
+                    r"^(?:请|再|然后|前往|走到|找到|寻找|靠近|到达|移动到|走向|去往|去)*([左右])前方",
+                    self.j.current["goal"].strip(),
+                )
+                if (
+                    sector
+                    and epoch == generation
+                    and pose.distance(start) < 0.15
+                    and abs(math.remainder(pose.yaw - start.yaw, math.tau))
+                    < math.radians(8)
+                ):
+                    return (35 if sector[1] == "左" else -35), "instruction"
         if hint and "bearing_deg" not in hint:
             guide = self.approach_view(pose, generation)
             if guide:
@@ -3001,7 +3314,8 @@ class Run(threading.Thread):
             c.pred = None
             side = "右" if angle < 0 else "左"
             self.record("look_plan", source=source, degrees=angle, stamp=fresh_stamp)
-            self.mark(f"本机规划 · 按记忆原地向{side}转约 {abs(angle)}° 观察")
+            basis = "指令" if source == "instruction" else "记忆"
+            self.mark(f"本机规划 · 按{basis}原地向{side}转约 {abs(angle)}° 观察")
         self.close_continuation()
         with c.lock:
             self.check()
@@ -3017,7 +3331,7 @@ class Run(threading.Thread):
             ):
                 ex.inspection_start = (now_pose, generation)
             self.record("look_turn", source=source, degrees=angle)
-            self.mark("已按记忆转向观察 · 停稳重新定位当前目标")
+            self.mark(f"已按{basis}转向观察 · 停稳重新定位当前目标")
         return NEW_VIEW
 
     def wait_for_scene(self, jpeg, reason):
@@ -3284,6 +3598,7 @@ class Run(threading.Thread):
     def short_forward(self):
         return bool(
             len(self.j.steps) == 1
+            and not self.j.current.get("native_instruction")
             and self.j.current["kind"] == "go"
             and re.search(
                 r"(直行|向前|往前|前进|直走).{0,8}(一小段|一段|几步|一点|短距离)",
@@ -3821,7 +4136,12 @@ class Run(threading.Thread):
             history=bool(history),
             grid_m=path_length(selection.path) if selection else None,
         )
-        if history or bearing == "blocked":
+        if bearing == "blocked":
+            return
+        if history and (
+            bearing != "observed"
+            or path_length(history) <= pose.distance(home.pose) + 0.1
+        ):
             return
         if selection and (
             bearing == "observed" or self.grid.uses_new_floor(selection.path)
@@ -3843,6 +4163,81 @@ class Run(threading.Thread):
         )
         self.mark(f"通行栅格 A* · {original:.1f} → {length:.1f} 米")
         return candidate
+
+    @staticmethod
+    def vicinity_goal(goal):
+        return bool(
+            re.search(
+                r"(?:附近|旁边|近旁|跟前)处?(?:[，, ]*并?停(?:下|车|稳))?[。！! ]*$"
+                r"|^(?:go|walk|move|stop|approach)\s+near(?:by)?\b",
+                goal,
+                re.I,
+            )
+            and not re.search(
+                r"穿过|经过|绕过|[0-9一二三四五六七八九十两半]\s*(?:厘?米|m\b|meters?\b)",
+                goal,
+                re.I,
+            )
+        )
+
+    def scale_review(self, goal, pose, *, projection=None):
+        """Continuous optical approach with an explicit, non-metric stop goal."""
+        tracker = (
+            self.box_flow if self.park_box else self.growth if self.park_scale else None
+        )
+        return bool(
+            tracker
+            and self.growth_origin
+            and not self.approach_watch
+            and not self.park_watch
+            and not self.picture_ids
+            and (self.park_box or "跟前" not in goal)
+            and self.vicinity_goal(goal)
+            and (
+                projection is not None
+                or tracker.nearby(self.growth_origin.distance(pose))
+            )
+        )
+
+    def range_source(self, goal, pose, stamp, jpeg):
+        """Choose who measures proximity before seeing any language-model answer."""
+        if self.picture_ids or not self.vicinity_goal(goal):
+            return "semantic", None
+        if (
+            self.park_watch
+            and self.growth
+            and self.park_watch.distance(pose) <= 1.55
+            and self.park_watch.origin.distance(pose) >= 1
+            and self.growth.stop_component(jpeg)
+        ):
+            return "map_growth", None
+        if self.park_box and self.box_flow:
+            # Only bridge braking latency on the first view. A second view is
+            # already gated by the same-pose, same-session stationary check.
+            first = self.local_range_stamp if self.j.confirmed else stamp
+            if (
+                not self.box_flow.stamp
+                or not first
+                or not 0 <= first - self.box_flow.stamp <= 3
+            ):
+                return "semantic", None
+        if self.scale_review(goal, pose):
+            return "optical", None
+        if (
+            self.park_box
+            and self.box_flow
+            and self.growth_origin
+            and not self.park_watch
+            and self.observation_rgb
+            and self.observation_rgb[0] == stamp
+        ):
+            projection = self.box_flow.stop_projection(
+                self.observation_rgb[1], self.growth_origin.distance(pose)
+            )
+            if projection and self.scale_review(goal, pose, projection=projection):
+                self.record("stop_projection", stamp=stamp, **vars(projection))
+                return "projected", projection
+        return "semantic", None
 
     def observe(self, dest, recheck=None):
         c = self.c
@@ -4179,6 +4574,8 @@ class Run(threading.Thread):
             original_goal = step["goal"]
             if step["kind"] == "go":
                 step = dict(step, goal=landmark_goal(original_goal))
+                step.pop("native_instruction", None)
+                step.pop("dispatched", None)
             ctx = dict(
                 current=step,
                 session=dict(
@@ -4484,6 +4881,8 @@ class Run(threading.Thread):
             self.observation_rgb = (stamp, pic) if pic else None
         pending, self.endpoint_pending = self.endpoint_pending, None
         parked = self.parked_goal()
+        scale_confirmed = False
+        corroborated = False
         if parked and not (
             self.drive
             and c.authorized
@@ -4499,29 +4898,85 @@ class Run(threading.Thread):
         if (parked and not self.j.confirmed) or (
             pending
             and self.j.confirmed
-            and pending[0] == self.j.index
-            and self.j.confirmed[1] == pending[1]
+            and pending.step == self.j.index
+            and self.j.confirmed[1] == pending.first_stamp
             and pose
-            and generation == pending[2]
-            and pose.distance(pending[3]) <= 0.1
-            and abs(math.remainder(pose.yaw - pending[3].yaw, math.tau)) < 0.09
-            and stamp > pending[4]
+            and generation == pending.generation
+            and pose.distance(pending.pose) <= 0.1
+            and abs(math.remainder(pose.yaw - pending.pose.yaw, math.tau)) < 0.09
+            and stamp > pending.after
             and not different(jpeg, self.reference)
             and c.authorized
             and c.feedback.track.view(time.monotonic())["still"]
         ):
             # The follow-up is current-only. No departure photo or suggested result.
-            proof = self.ask(
-                "inspect_endpoint",
-                dict(
+            source, projection = (
+                self.range_source(step["goal"], pose, stamp, jpeg)
+                if parked
+                else ("semantic", None)
+            )
+            identity_only = source != "semantic"
+            self.record(
+                "endpoint_policy",
+                stamp=stamp,
+                source=source,
+                confirming=bool(self.j.confirmed),
+            )
+            changed = pending and self.j.confirmed and pending.range_source != source
+            if changed:
+                proof = dict(
+                    near_same=False,
+                    target_x=0,
+                    base_y=0,
+                    evidence="停车后接近证据发生变化",
+                )
+            else:
+                target = dict(
                     goal=step["goal"],
                     required_appearance=lock.identity,
                     current_only=True,
-                ),
-                [jpeg],
-            )
+                )
+                if identity_only:
+                    target["identity_only"] = True
+                proof = self.ask("inspect_endpoint", target, [jpeg])
+            if identity_only and not changed:
+
+                def aligned(image):
+                    x, y = proof["target_x"], proof["base_y"]
+                    if source == "map_growth":
+                        return self.growth.supports_stop(jpeg, x, y)
+                    if projection:
+                        return projection.agrees(x, y)
+                    if self.park_box:
+                        return self.box_flow.supports_stop(image, x, y)
+                    return self.growth.supports_stop(image, x, y, strict=True)
+
+                aligned_identity = bool(
+                    proof["same_visible"]
+                    and self.observation_rgb
+                    and self.observation_rgb[0] == stamp
+                    and aligned(self.observation_rgb[1])
+                )
+                scale_confirmed = aligned_identity and source != "map_growth"
+                corroborated = aligned_identity and source == "map_growth"
+                proof = dict(proof, near_same=aligned_identity)
+                if not aligned_identity:
+                    proof["evidence"] = (
+                        "当前实例或位置与连续接近记录不一致 · " + proof["evidence"]
+                    )
+            if pending and self.j.confirmed and pending.location and proof["near_same"]:
+                first_x, first_y = pending.location
+                if (
+                    abs(proof["target_x"] - first_x) > 120
+                    or abs(proof["base_y"] - first_y) > 160
+                    or proof["base_y"] < 620
+                ):
+                    proof = dict(
+                        proof, near_same=False, evidence="两帧近景目标位置不一致"
+                    )
             obs = dict(
                 scene=c.scene,
+                scale_confirmed=scale_confirmed or corroborated,
                 endpoint=True,
                 action="arrived" if proof["near_same"] else "ambiguous",
                 target_visible=proof["near_same"],
@@ -4632,6 +5087,46 @@ class Run(threading.Thread):
                                 stamp=stamp,
                                 instance=known["object_id"],
                             )
+            if (
+                not local
+                and not self.sent
+                and not self.stops
+                and not self.j.confirmed
+                and not self.j.start
+                and not recheck
+                and not self.picture_ids
+                and not self.search_phase
+                and self.executive.mode == "Navigate"
+                and not self.executive.landmark.photo
+            ):
+                local = boundary.visible_start(ctx, detections.get(-1))
+                if local:
+                    if different(jpeg, self.frame()[1]):
+                        return
+                    ctx["visual_leg"] = ctx["lock_landmark"] = True
+                    with c.lock:
+                        self.check()
+                        c.cloud["local_checks"] += 1
+                        self.record(
+                            "local_visible", stamp=stamp, label=detections[-1]["label"]
+                        )
+            if self.visual_hint and pose and not self.j.confirmed and not dest:
+                i, epoch, ts, origin, hint = self.visual_hint
+                if (
+                    i == self.j.index
+                    and epoch == generation
+                    and 0 <= stamp - ts < 2
+                    and pose.distance(origin) < 0.35
+                    and abs(math.remainder(pose.yaw - origin.yaw, math.tau)) < 0.25
+                ):
+                    ctx["模型连续指向（仅供定位，不能证明目标身份或到达）"] = dict(
+                        left_deg=round(
+                            math.degrees(
+                                math.remainder(hint["yaw"] - pose.yaw, math.tau)
+                            )
+                        ),
+                        dy=hint["dy"],
+                    )
             obs = local or self.ask("observe", ctx, images)
             obs = vocabulary.bind_box(obs, detections.get(-1))
             if detections and ctx.get("upcoming"):
@@ -4641,7 +5136,31 @@ class Run(threading.Thread):
                         sights.append(dict(step=i, image_x=hit["x"]))
                 obs = dict(obs, sightings=sights)
         support = None
-        if ctx.get("lock_landmark"):
+        mismatch = None
+        if step["kind"] == "go" and not dest and not guide and not obs.get("endpoint"):
+            mismatch = reference_conflict(step["goal"], obs)
+            if mismatch:
+                self.record(
+                    "reference_rejected",
+                    stamp=stamp,
+                    reason=mismatch,
+                    candidate=obs.get("target_identity"),
+                )
+                obs = dict(
+                    obs,
+                    action="ambiguous",
+                    target_visible=False,
+                    target_consistent=False,
+                    match=0,
+                    instruction="Stop.",
+                    evidence=mismatch,
+                    proximity="uncertain",
+                    target_x=500,
+                    aim_x=500,
+                    base_y=0,
+                    target_box=[],
+                )
+        if ctx.get("lock_landmark") and not mismatch:
             lock.note_terrain(obs)
             if (
                 lock.last_view
@@ -4708,14 +5227,6 @@ class Run(threading.Thread):
             reason = None
             # When map and visual range agree, use two fresh, same-instance
             # checks. Never ask a single still image to override measured progress.
-            corroborated = bool(
-                parked
-                and self.park_watch
-                and self.growth
-                and self.park_watch.distance(pose) <= 1.55
-                and self.park_watch.origin.distance(pose) >= 1.0
-                and self.growth.supports_stop(jpeg, obs["target_x"], obs["base_y"])
-            )
             if ctx.get("left_previous") is False:
                 reason = "尚未离开上一站"
             elif self.j.previous_place and obs["match"] == self.j.previous_place:
@@ -4726,27 +5237,82 @@ class Run(threading.Thread):
                 parked
                 and self.j.confirmed
                 and self.local_range_stamp == self.j.confirmed[1]
-                and not corroborated
+                and not (corroborated or scale_confirmed)
             ):
                 reason = "第二帧未能同时确认同一近景及观察位置"
-            elif corroborated and (
+            elif (corroborated or scale_confirmed) and (
                 not self.j.confirmed or self.j.confirmed[1] == self.local_range_stamp
             ):
-                self.record(
-                    "local_proximity",
-                    stamp=stamp,
-                    remaining_m=round(self.park_watch.distance(pose), 2),
-                    confirming=bool(self.j.confirmed),
-                )
+                if scale_confirmed:
+                    self.record(
+                        "scale_proximity",
+                        source="box_flow" if self.park_box else "visual_growth",
+                        stamp=stamp,
+                        travel_m=round(self.growth_origin.distance(pose), 2),
+                        heights=[
+                            self.box_flow.initial_height,
+                            float(self.box_flow.box[3]),
+                        ]
+                        if self.park_box
+                        else [self.growth.seed[2], self.growth.last[2]],
+                        confirming=bool(self.j.confirmed),
+                    )
+                else:
+                    self.record(
+                        "local_proximity",
+                        stamp=stamp,
+                        remaining_m=round(self.park_watch.distance(pose), 2),
+                        confirming=bool(self.j.confirmed),
+                    )
                 if not self.j.confirmed:
                     self.local_range_stamp = self.near_stamp = stamp
-                    self.endpoint_pending = (
+                    self.endpoint_pending = EndpointReview(
                         self.j.index,
                         stamp,
                         generation,
                         pose,
                         stamp,
+                        range_source=source,
                     )
+            elif (
+                not self.j.confirmed
+                and not parked
+                and not dest
+                and not guide
+                and not recheck
+                and not self.picture_ids
+                and self.drive
+                and c.authorized
+                and self.sent
+                and self.stops
+                and ctx.get("lock_landmark")
+                and lock.identity
+                and self.executive.translation_requested
+                and obs.get("semantic")
+                and not obs.get("local")
+                and obs.get("target_consistent") is True
+                and obs.get("proximity") == "near"
+                and obs.get("base_y", 0) >= 700
+                and 0 < obs.get("target_x", 0) < 1000
+                and not weak
+                and not obs.get("near_ramp")
+                and obs.get("ramp_path", "none") == "none"
+                and pose
+                and generation == c.feedback.track.generation
+                and c.feedback.track.view(time.monotonic())["still"]
+            ):
+                # A grounded semantic arrival after LightNav STOP is observation
+                # one. Check proximity AND identity on the next independent frame.
+                self.park_goal("semantic_stop")
+                self.near_stamp = stamp
+                self.endpoint_pending = EndpointReview(
+                    self.j.index,
+                    stamp,
+                    generation,
+                    pose,
+                    stamp,
+                    (obs["target_x"], obs["base_y"]),
+                )
             elif not self.j.confirmed:
                 # The first candidate needs a positive proximity assessment before
                 # it can create a place. No old frames, goal history or model answer.
@@ -4831,7 +5397,7 @@ class Run(threading.Thread):
                             and pose
                             and self.rotated
                         ):
-                            self.endpoint_pending = (
+                            self.endpoint_pending = EndpointReview(
                                 self.j.index,
                                 stamp,
                                 generation,
@@ -5445,6 +6011,16 @@ class Run(threading.Thread):
         if isinstance(guide, GridGuide) and (
             not self.grid or not self.grid.permits(pose)
         ):
+            # An alignment pivot can move the base off its starting cell
+            # before prediction 1. Reattach only via continuous measured rows.
+            if (
+                self.grid
+                and not self.sent
+                and pose.distance(guide.path[0].pose) <= 0.25
+                and self.grid.rejoin(track.route_tail, pose)
+            ):
+                self.record("grid_pivot_rejoin", pose=vars(pose))
+                return False
             self.route_hit = self.grid_deviation = True
             self.departure_trace = (track.generation, self.grid, tuple(track.rows))
             self.brake()
@@ -5574,7 +6150,14 @@ class Run(threading.Thread):
     def segment(self, task, instruction):
         c = self.c
         pending_approach, self.pending_approach = self.pending_approach, None
-        if task == "vlnce":
+        native = bool(
+            task == "vlnce"
+            and self.j
+            and not self.j.done
+            and self.j.current.get("native_instruction") == instruction
+            and not self.j.current.get("dispatched")
+        )
+        if task == "vlnce" and not native:
             # Keep target-relative words such as "to the left of the door".
             instruction = re.sub(
                 r"^(\s*(?:walk|move|go|proceed|head|continue|drive))\s+(?:straight|directly)(?: (?:ahead|forward))?(?= (?:to|towards?|along|until|for|on)\b)",
@@ -5638,7 +6221,25 @@ class Run(threading.Thread):
                 self.check()
                 self.route_hit = self.grid_deviation = False
                 self.rotated = self.exit_conflict = False
-                self.progress = Progress() if self.drive and task == "vlnce" else None
+                intentional = native and bool(
+                    re.search(r"\bturn (?:left|right)\b", instruction, re.I)
+                )
+                self.progress = (
+                    Progress(intentional) if self.drive and task == "vlnce" else None
+                )
+                if native and self.drive and not self.j.start:
+                    stamp, jpeg = self.frame()
+                    if not c.authorized or paired_pose(c.feedback.track, stamp) is None:
+                        raise RuntimeError("连续导航起点缺少同步里程")
+                    self.j.start = self.here = c.current = c.db.save(
+                        self.site, "连续导航起点", jpeg
+                    )
+                    self.remember(stamp, jpeg, "start", self.here)
+                    self.executive.departure = (
+                        paired_pose(c.feedback.track, stamp),
+                        c.feedback.track.generation,
+                    )
+                    self.checkpoint()
                 self.watch_guide = (
                     self.trail.active if self.drive and task == "vlnce" else None
                 )
@@ -5707,7 +6308,10 @@ class Run(threading.Thread):
                         else f"连接重建 · 恢复 {len(seed)} 帧行进历史"
                     )
             warmup = 0 if seed else 2
-            course = LocalCourse() if task == "vlnce" else None
+            course = ContinuousCourse() if task == "vlnce" else None
+            deferred = 0
+            sightings = Sightings()
+            self.visual_hint = None
             if course:
                 self.mark(
                     "按起点方位自主返程 · LightNav ×0.3"
@@ -5746,7 +6350,17 @@ class Run(threading.Thread):
                         history = [
                             (t, p) for t, p in c.camera.frames if prev < t < stamp
                         ]
-                    history = history[-4:]
+                    if task == "vlnce":
+                        with c.lock:
+                            self.check()
+                            idle = (
+                                self.drive
+                                and not self.sent
+                                and c.feedback.command_since is None
+                            )
+                        history = sample_history(history, prev, stamp, stationary=idle)
+                    else:
+                        history = history[-4:]
                     history_count = len(history)
                     pipeline = (
                         task == "vlnce"
@@ -5780,6 +6394,16 @@ class Run(threading.Thread):
                 if near_hit or (self.watch_visual and self.approach_due):
                     return
                 submitted = time.monotonic()
+                if isinstance(self.watch_guide, HomeGuide) and self.sent:
+                    with c.lock:
+                        self.check()
+                        at = paired_pose(c.feedback.track, stamp)
+                        update = self.watch_guide.refresh(at) if at else None
+                        if update:
+                            instruction = c.local = route_instruction(update)
+                            self.record(
+                                "home_update", stamp=stamp, instruction=instruction
+                            )
                 pred = nav.step(jpeg, instruction)
                 last_stop = pred["stop"]
                 self.check()
@@ -5788,6 +6412,29 @@ class Run(threading.Thread):
                     self.check()
                     c.predictions += 1
                     self.plan = None
+                    capture = (
+                        paired_pose(c.feedback.track, stamp) if self.drive else None
+                    )
+                    if self.watch_visual:
+                        x = pred.get("opos")
+                        ray = (
+                            bearing(capture, x[0])
+                            if capture and x and now - stamp <= MAX_FRAME_AGE_S
+                            else None
+                        )
+                        hint = sightings.update(pred, stamp, ray)
+                        self.visual_hint = None
+                        if hint:
+                            self.visual_hint = (
+                                self.j.index,
+                                c.feedback.track.generation,
+                                stamp,
+                                capture,
+                                hint,
+                            )
+                            self.record(
+                                "visual_hint", stamp=stamp, pose=vars(capture), **hint
+                            )
                     self.record(
                         "prediction",
                         stamp=stamp,
@@ -5804,6 +6451,8 @@ class Run(threading.Thread):
                     if self.rotated or self.exit_conflict:
                         return "recheck_course"
                 if self.drive and now - stamp > MAX_FRAME_AGE_S:
+                    if course:
+                        course.discard()
                     self.discard_late(now - stamp, pred, tracker)
                     if pred["stop"] or (veto and veto.is_set()):
                         return
@@ -5848,7 +6497,10 @@ class Run(threading.Thread):
                                     pred,
                                     target_yaw=bearing(capture, self.aim_pixel / 0.384),
                                 )
+                        if capture:
+                            pred = dict(pred, capture_pose=capture)
                         speed = course.command(pred, row, self.watch_guide)
+                        pred.pop("capture_pose", None)
                         if course.mode == "行进中对准地标":
                             self.record(
                                 "moving_aim",
@@ -5861,6 +6513,7 @@ class Run(threading.Thread):
                         if course.mode in (
                             "起步转向平滑",
                             "近段转向融合",
+                            "短转向融合",
                             "交替转向平滑",
                         ):
                             self.record(
@@ -5903,6 +6556,16 @@ class Run(threading.Thread):
                 if pred["stop"] and task == "vlnce":
                     if self.drive and short_leg and not self.sent:
                         raise RuntimeError("LightNav 在起步前返回 STOP，未发运动指令")
+                    if (
+                        pred.get("apos_state") == "wait"
+                        and pred.get("model_stop") is False
+                        and continuous
+                    ):
+                        self.brake()
+                        self.await_stop()
+                        course.discard()
+                        self.mark("LightNav 等待 · 保持会话并取新帧")
+                        continue
                     self.stops += 1
                     self.mark(
                         "LightNav STOP" if short_leg else "LightNav STOP · 需视觉复核"
@@ -5941,6 +6604,8 @@ class Run(threading.Thread):
                             self.mark("底盘持续无进展，停车重新观察")
                             return "recheck_course" if task == "vlnce" else None
                         if pending:
+                            if course:
+                                course.discard()
                             self.await_stop()
                             continue
                         if (
@@ -5961,8 +6626,29 @@ class Run(threading.Thread):
                                 return "recheck_course"
                             if self.check_route():
                                 return
+                            if (
+                                self.watch_visual
+                                and not self.sent
+                                and self.executive.exit_landmark
+                                and c.feedback.track.rows
+                                and not self.exit_conflict
+                            ):
+                                tr = c.feedback.track
+                                old = self.executive.exit_bearing(
+                                    Pose.from_row(tr.rows[-1]), tr.generation
+                                )
+                                if defer_pivot(speed, old, COMMAND_TIMEOUT_S, deferred):
+                                    deferred += 1
+                                    c.pred = dict(pred, limited=ZERO)
+                                    self.record(
+                                        "stationary_retry", attempt=deferred, raw=speed
+                                    )
+                                    self.mark("离站起步偏转，保持静止并延续当前会话")
+                                    continue
                             if self.reject_departure(speed):
                                 return "recheck_course"
+                            if native and any(speed):
+                                self.j.current["dispatched"] = True
                             self.emit(speed, stamp)
                             if (
                                 course
@@ -5997,6 +6683,8 @@ class Run(threading.Thread):
                                 )
                     except StalePrediction:
                         # Frame aged out between inference and the final dispatch check.
+                        if course:
+                            course.discard()
                         self.discard_late(time.monotonic() - stamp, pred, tracker)
                         retry = True
                         anchor = None
@@ -6016,16 +6704,24 @@ class Run(threading.Thread):
                 return "lost"
         finally:
             with c.lock:
+                boundary_only = last_stop or self.approach_due
                 if (
                     leg_key
-                    and self.route_hit
+                    and (self.route_hit or (last_stop and self.stops > 0))
+                    and (
+                        not boundary_only
+                        or (
+                            self.j
+                            and leg_key[2] == "go"
+                            and self.j.index + 1 < len(self.j.steps)
+                            and self.j.steps[self.j.index + 1]["kind"] == "go"
+                        )
+                    )
                     and not self.grid_deviation
-                    and not self.approach_due
                     and self.sent
                     and self.leg_frames
                     and not self.rotated
                     and not self.exit_conflict
-                    and not last_stop
                     and not (veto and veto.is_set())
                     and c.valid(self.v)
                     and c.feedback.track.rows
@@ -6037,6 +6733,7 @@ class Run(threading.Thread):
                         self.leg_frames,
                         nav=nav,
                     )
+                    self.continuation.stop_only = boundary_only
                     nav = None  # ownership moved to the paused leg
                 self.watch_guide = None
                 self.watch_visual = False

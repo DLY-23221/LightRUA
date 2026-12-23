@@ -12,7 +12,8 @@ from uni_robot_agent.execution import create_executor
 from uni_robot_agent.execution.scheduler import ToolExecutionPolicy
 from uni_robot_agent.tools.toolkit import ActionOutcome, ToolDef, Toolkit, ToolOutput
 
-from planner import local_plan
+from planner import local_plan, ordered_destinations
+from continuous_route import compile_route
 from task_graph import CAPABILITIES
 from recovery_plan import LABELS
 
@@ -125,12 +126,28 @@ class MissionTools:
         r = self.run
         if name == "plan_mission":
             context, images = args
+            if not r.picture_ids:
+                translated = False
+
+                def translate(text):
+                    nonlocal translated
+                    translated = True
+                    return r.ask("translate_route", dict(instruction=text), [])[
+                        "instruction"
+                    ]
+
+                route = compile_route(r.text, translate)
+                if route:
+                    return route, not translated
             steps = None if r.picture_ids else local_plan(r.text)
-            return (
-                (steps, True)
-                if steps
-                else (r.ask("plan", context, images)["steps"], False)
-            )
+            if steps:
+                return steps, True
+            steps = r.ask("plan", context, images)["steps"]
+            if not r.picture_ids and not context.get("saved_place"):
+                steps = ordered_destinations(
+                    r.text, steps, context.get("known_places", ())
+                )
+            return steps, False
         if name in LABELS:
             recovery, guide = args
             return recovery.perform(name, guide)

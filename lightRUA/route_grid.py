@@ -388,7 +388,59 @@ def build_grid(db, site, run, path, refs, *, loop=()):
 class GridGuide(Guide):
     """Virtual waypoints are geometry, never image IDs or arrival evidence."""
 
+    def lookahead(self, pose, lead=1.1):
+        target = super().lookahead(pose, lead)
+        if self.target >= len(self.path) - 1 or self.target != self.cursor or lead < 1:
+            return target
+        corner = self.path[self.target].pose
+        after = self.path[self.target + 1].pose
+        d = pose.distance(corner)
+        length = corner.distance(after)
+        if d >= lead or length < 0.01 or self.path[self.target].node:
+            return target
+        k = min(1.0, (lead - d) / length)
+        ahead = Pose(
+            corner.x + k * (after.x - corner.x),
+            corner.y + k * (after.y - corner.y),
+            after.yaw,
+        )
+        free = self.grid.free()
+        if self.grid.visible(
+            (pose.x, pose.y),
+            (ahead.x, ahead.y),
+            free,
+            free & (self.grid.centre | self.grid.floor),
+        ):
+            return ahead
+        return target
+
+    def rounded(self, pose):
+        # An anonymous corner can be cut only when it is already abeam,
+        # the next edge is in front and its entire chord has floor support.
+        i = self.target
+        if i != self.cursor or i + 1 >= len(self.path) or self.path[i].node is not None:
+            return False
+        a, b = self.path[i].pose, self.path[i + 1].pose
+        if pose.distance(a) > 0.55 or pose.distance(b) <= 0.65:
+            return False
+        angle = math.atan2(b.y - pose.y, b.x - pose.x)
+        if abs(math.remainder(angle - pose.yaw, math.tau)) > math.radians(25):
+            return False
+        if (pose.x - a.x) * (b.x - a.x) + (pose.y - a.y) * (b.y - a.y) <= 0:
+            return False
+        free = self.grid.free()
+        return self.grid.visible(
+            (pose.x, pose.y),
+            (b.x, b.y),
+            free,
+            free & (self.grid.centre | self.grid.floor),
+        )
+
     def continue_edge(self, pose, previous):
+        if previous == self.target and self.rounded(pose):
+            self.target = self.cursor = previous + 1
+            self.turns = 0
+            return True
         # Geometry from the planner is valid from the planned waypoint. The
         # actual base may be offset, so check its own chord against the grid.
         before = self.cursor, self.target, self.turns
@@ -410,9 +462,8 @@ class GridGuide(Guide):
 
     def hint(self, pose):
         # Do not look across an unobserved bend using Guide's 65cm capture radius.
-        if (
-            self.cursor < len(self.path) - 1
-            and pose.distance(self.path[self.cursor].pose) <= 0.18
+        if self.cursor < len(self.path) - 1 and (
+            pose.distance(self.path[self.cursor].pose) <= 0.18 or self.rounded(pose)
         ):
             self.cursor += 1
             self.turns = 0
@@ -422,7 +473,7 @@ class GridGuide(Guide):
     def reached(self, pose):
         if self.target == len(self.path) - 1:
             return self.terminal_near(pose) or self.needs_alignment(pose)
-        return pose.distance(self.path[self.target].pose) <= 0.18
+        return pose.distance(self.path[self.target].pose) <= 0.18 or self.rounded(pose)
 
     @classmethod
     def make(cls, grid, start, end, refine=True):

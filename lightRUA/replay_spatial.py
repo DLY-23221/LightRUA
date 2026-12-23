@@ -128,10 +128,37 @@ def analyze(events):
     )
     moving = False
     pose = None
+    reviews = {}
     with closing(sqlite3.connect(":memory:")) as db:
         spatial = SpatialMap(db)
         for e in events:
             kind = e["kind"]
+            step = e.get("step")
+            if (
+                isinstance(step, int)
+                and step >= 0
+                and kind in ("step", "cloud", "brake", "growth_lost", "endpoint_check")
+            ):
+                row = reviews.setdefault(
+                    step,
+                    dict(
+                        step=step + 1,
+                        cloud_calls=0,
+                        cloud_ms=0,
+                        brakes=0,
+                        track_losses=0,
+                        local_endpoints=0,
+                    ),
+                )
+                if kind == "cloud":
+                    row["cloud_calls"] += 1
+                    row["cloud_ms"] += e.get("ms") or 0
+                elif kind == "brake":
+                    row["brakes"] += 1
+                elif kind == "growth_lost":
+                    row["track_losses"] += 1
+                elif kind == "endpoint_check" and e.get("local"):
+                    row["local_endpoints"] += 1
             if kind == "segment":
                 moving = e.get("task") == "vlnce"
                 report["episodes"] += int(moving)
@@ -171,6 +198,7 @@ def analyze(events):
                 hint = spatial.hint("archive", "run", e["step"], "", pose)
                 if hint:
                     report["hints"].append(dict(step=e["step"] + 1, **hint))
+    report["reviews_by_step"] = list(reviews.values())
     return report
 
 
@@ -185,6 +213,7 @@ def growth_boundaries(db, run):
         return row and row[0]
 
     answer = seed = tracker = flow = None
+    active_seed = watched_box = None
     moved = False
     seen = set()
     for (raw,) in db.execute(
@@ -193,14 +222,21 @@ def growth_boundaries(db, run):
         e = json.loads(raw)
         kind = e["kind"]
         if kind == "step":
-            answer = seed = tracker = flow = None
-        elif kind == "cloud" and e.get("tool") == "observe":
+            active_seed = watched_box = answer = seed = tracker = flow = None
+        elif kind == "local_pivot" or (kind == "cloud" and e.get("tool") == "observe"):
             answer = e.get("answer")
             seed = None
         elif kind == "landmark_lock":
             seed = e.get("stamp")
+        elif kind == "box_watch":
+            # The final seed can include the aligned local detector's correction.
+            # At launch this event may follow segment, before the first prediction.
+            watched_box = e["box"]
+            if active_seed and e["step"] not in seen:
+                flow = BoxFlow(active_seed, watched_box)
+                watched_box = None
         elif kind == "segment":
-            tracker = flow = None
+            active_seed = tracker = flow = None
             moved = False
             index = 0
             if (
@@ -216,14 +252,18 @@ def growth_boundaries(db, run):
                 and answer.get("target_consistent")
                 and answer.get("action") == "navigate"
             ):
-                ref = rgb(seed)
+                active_seed = ref = rgb(seed)
                 tracker = Growth.start(
                     ref, answer.get("target_x"), answer.get("base_y")
                 )
-                flow = BoxFlow.start(ref, answer)
-            answer = seed = None
+                flow = (
+                    BoxFlow(ref, watched_box)
+                    if watched_box
+                    else BoxFlow.start(ref, answer)
+                )
+            seed = watched_box = answer = None
         elif kind == "segment_end":
-            tracker = flow = None
+            active_seed = seed = watched_box = tracker = flow = None
         elif kind == "request" and any(e["speed"]):
             moved = True
         elif kind in ("prediction", "goal_expansion", "box_expansion") and (
@@ -233,12 +273,20 @@ def growth_boundaries(db, run):
             frame = rgb(e["stamp"])
             hit = tracker and tracker.update(e["stamp"], frame)
             expanded = flow and flow.update(e["stamp"], frame) is not None and flow.near
-            if not moved or not (hit or expanded):
+            if not moved or not (hit or expanded or (flow and flow.review_on_loss)):
                 continue
             info = (
-                dict(source="visual_growth", seed=tracker.seed, component=tracker.last)
+                dict(
+                    source="visual_edge" if tracker.edge else "visual_growth",
+                    seed=tracker.seed,
+                    component=tracker.last,
+                    rapid_expansion=tracker.rapid_expansion,
+                )
                 if hit
-                else dict(source="box_flow", box=flow.box.tolist())
+                else dict(
+                    source="box_loss" if flow.review_on_loss else "box_flow",
+                    box=flow.box.tolist(),
+                )
             )
             yield dict(step=e["step"] + 1, stamp=e["stamp"], frame=index, **info)
             seen.add(e["step"])

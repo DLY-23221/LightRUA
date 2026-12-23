@@ -28,8 +28,19 @@ def solve(facts, goal, available=None):
             set(CAPABILITIES if available is None else available) & CAPABILITIES.keys()
         )
     )
+    facts = frozenset(facts)
+    if goal in facts:
+        return []
+    # Recovery checks a single, already ranked skill. A full solver cold
+    # start here can starve the live heartbeat under the control lock.
+    if len(keys) <= 1:
+        if keys:
+            pre, effect, _ = CAPABILITIES[keys[0]]
+            if effect == goal and facts.issuperset(pre):
+                return [keys[0]]
+        return None
     with _lock:
-        result = _solve(frozenset(facts), goal, keys)
+        result = _solve(facts, goal, keys)
     return None if result is None else list(result)
 
 

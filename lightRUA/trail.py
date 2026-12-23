@@ -386,6 +386,7 @@ class HomeGuide(Guide):
 
     def __init__(self, departure, home):
         super().__init__([departure, home])
+        self.last_instruction = departure.pose
         self.best = departure.pose.distance(home.pose)
         self.last_progress = departure.pose
         self.replan = False
@@ -405,13 +406,37 @@ class HomeGuide(Guide):
             pose.x + k * (end.x - pose.x), pose.y + k * (end.y - pose.y), end.yaw
         )
 
+    def refresh(self, pose):
+        """Update egocentric text only after material motion on this HOME leg."""
+        if self.replan or self.reached(pose):
+            return
+        hint = self.hint(pose)
+        prev = self.hint(self.last_instruction)
+        if abs(hint["turn_deg"]) >= 70:
+            return
+        if (
+            abs(hint["distance_m"] - prev["distance_m"]) >= 0.85
+            or abs(hint["turn_deg"] - prev["turn_deg"]) >= 15
+            or (abs(hint["turn_deg"]) >= 35) != (abs(prev["turn_deg"]) >= 35)
+        ):
+            self.last_instruction = pose
+            return dict(hint, moving=True)
+
     def travel(self, pose):
         """Leave room for a local detour, detect sustained loss of progress."""
         d = pose.distance(self.path[-1].pose)
         if d < self.best - 0.15:
             self.best = d
             self.last_progress = pose
-        self.replan = d > self.best + 0.8 or self.last_progress.distance(pose) > 2.0
+        drift = self.last_progress.distance(pose)
+        # After a real gain, do not continue on stale forward text when
+        # the destination has swung out of view and progress has stopped.
+        off_axis = (
+            drift >= 0.45
+            and self.path[0].pose.distance(self.path[-1].pose) - self.best >= 1
+            and abs(self.hint(pose)["turn_deg"]) >= 70
+        )
+        self.replan = d > self.best + 0.8 or drift > 2.0 or off_axis
         return self.replan
 
 

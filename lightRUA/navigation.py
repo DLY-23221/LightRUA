@@ -25,6 +25,18 @@ def departure_overlap(old, speed, duration):
     return (vx > 0 and crosses(0)) or crosses(math.atan2(vy, vx))
 
 
+def defer_pivot(speed, old, duration, attempts):
+    """Allow a fresh inference at rest. Never issue the rejected near-pivot."""
+    return (
+        old is not None
+        and attempts < 2
+        and math.hypot(*speed[:2]) < 0.025
+        and abs(speed[2]) > 0.08
+        and old * speed[2] > 0
+        and departure_overlap(old, speed, duration)
+    )
+
+
 def disputed_side(obs, proof):
     """Only absence vs an explicitly separated side is eligible for a fresh check."""
     if not (
@@ -119,7 +131,8 @@ def departure_angle(obs, old, map_degrees):
 class Progress:
     """Request a new view when translation becomes an unplanned rotation."""
 
-    def __init__(self):
+    def __init__(self, intentional_turn=False):
+        self.turn_limit = math.radians(135 if intentional_turn else 90)
         self.anchor = None
         self.last = None
         self.sweep = 0
@@ -130,7 +143,7 @@ class Progress:
             self.sweep = 0
         self.sweep += abs(wrap(pose.yaw - self.last.yaw))
         self.last = pose
-        return self.sweep >= math.pi / 2
+        return self.sweep >= self.turn_limit
 
 
 SKILLS = {
@@ -151,6 +164,53 @@ def landmark_goal(goal):
         r"^从.+?(?:前往|走到|抵达|到达|移动到|行至|走向|驶向)\s*(.+)$", goal.strip()
     )
     return match[1] if match else goal
+
+
+# A fixed reference belongs to the goal even after turning or losing sight.
+# Extract only an explicit "<reference> 旁/侧 的 <target>" relation.
+_REFERENCE = re.compile(
+    r"(?P<color>[白黑红黄蓝绿灰棕紫橙粉金银木]色?)?(?:的)?"
+    r"(?P<anchor>(?:双开|单开|大|小|玻璃|推拉|防火|卷帘)*门|立柱|柱子|前台|柜台|服务台|讲台|书架|展柜|窗户|沙发|楼梯|电梯|桌子|办公桌|墙壁|墙)"
+    r"(?:的)?(?:旁边?|边上?|左侧|右侧|左边|右边|前面|后面|附近|近旁)(?:的)?"
+    r"(?=[一-龥A-Za-z0-9]{2,})"
+)
+
+
+def landmark_reference(goal):
+    text = re.sub(r"(?:并?停下|并?停车|停稳|停下来)[。！ ]*$", "", landmark_goal(goal))
+    return _REFERENCE.search(text)
+
+
+def reference_conflict(goal, obs):
+    """First binding must ground the requested reference in the current target description."""
+    if not (
+        obs.get("target_visible")
+        and obs.get("semantic")
+        and obs.get("action") in ("navigate", "arrived")
+    ):
+        return
+    match = landmark_reference(goal)
+    if not match:
+        return
+    color, anchor = match.groups()
+    name = (color or "") + anchor
+    if anchor.endswith("门"):
+        # Ignore size and door-leaf wording but retain a requested material.
+        anchor = r"(?:大|小|双开|单开|对开|推拉)*" + re.sub(
+            "大|小|双开|单开|推拉", "", anchor
+        )
+    elif anchor in ("立柱", "柱子"):
+        anchor = r"(?:立柱|柱子|柱体|柱)"
+    elif anchor == "墙壁":
+        anchor = r"墙壁?"
+    prefix = color[0] + r"色?的?" if color else ""
+    identity = obs.get("target_identity") or ""
+    for part in re.split(r"[，。；,;]", identity):
+        if re.search(r"远处|未见|不在|并非|看不清|无法|没有|不确定", part):
+            continue
+        if re.search(prefix + anchor, part):
+            return
+    return f"当前候选缺少与{name}相邻的依据，继续寻找原目标"
 
 
 class Landmark:
@@ -249,6 +309,14 @@ class Landmark:
         # the line joining the two camera positions. Allow for box/pose error.
         travel = math.atan2(pose.y - old.y, pose.x - old.x)
         now = bearing(pose, obs["target_x"])
+        # A nearby static instance must be near the original forward ray.
+        # Allow for imprecise box centres, odometry drift and stand-off distance.
+        if obs["action"] == "arrived" and obs.get("proximity") == "near":
+            delta = wrap(travel - angle)
+            distance = old.distance(pose)
+            miss = distance * abs(math.sin(delta)) if math.cos(delta) > 0 else distance
+            if miss > 2.0 + distance * math.sin(math.radians(12)):
+                return "候选近景偏离原目标观测方向，需找回原地标"
         a, b = math.sin(angle - travel), math.sin(now - travel)
         if a * b < 0 and min(abs(a), abs(b)) > 0.15 and abs(wrap(now - angle)) > 0.5:
             return "目标方位与上一视角和实际行进方向冲突，可能已走过目标"

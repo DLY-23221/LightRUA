@@ -115,19 +115,30 @@ class Parked(unittest.TestCase):
         self.assertTrue(r.check_route())
         self.assertFalse(r.j.done)
 
-    def run_review(self, verdict):
+    def run_review(self, verdict, source="test", base=712):
         r = self.r
-        r.park_goal("test")
+        r.park_goal(source)
 
         self.queries = []
+        self.identity_checks = []
 
         def ask(name, ctx, images):
             self.queries.append(name)
             self.assertEqual(len(images), 1)
-            self.assertEqual(ctx["required_appearance"], "蓝色展架")
+            self.assertEqual(
+                ctx["required_appearance"], self.r.executive.landmark.identity
+            )
             if name == "inspect_endpoint":
+                if ctx.get("identity_only"):
+                    self.identity_checks.append(name)
+                    return dict(
+                        same_visible=True,
+                        target_x=520,
+                        base_y=base,
+                        evidence="蓝色展架",
+                    )
                 return dict(
-                    near_same=True, target_x=520, base_y=712, evidence="蓝色展架在近前"
+                    near_same=True, target_x=520, base_y=base, evidence="蓝色展架在近前"
                 )
             self.assertEqual(name, "inspect_arrival")
             return dict(proximity=verdict, evidence="独立观察")
@@ -171,6 +182,7 @@ class Parked(unittest.TestCase):
         self.prepare_close()
         self.run_review("distant")
         self.assertEqual(self.queries, ["inspect_endpoint", "inspect_endpoint"])
+        self.assertEqual(self.identity_checks, self.queries)
         self.assertTrue(self.r.j.done)
 
     def test_false_near_from_far_position_has_no_local_confirmation(self):
@@ -191,3 +203,45 @@ class Parked(unittest.TestCase):
         self.c.last_beat = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, "核验"):
             r.emit([0.1, 0, 0], time.monotonic())
+
+    def tracked_stop(self):
+        # A high-texture landmark tracked continuously to the braking frame.
+        im = np.full((216, 384), 140, np.uint8)
+        im[57:157, 170:230] = np.random.default_rng(9).integers(0, 240, (100, 60))
+        self.pic = cv2.imencode(".jpg", im)[1].tobytes()
+        flow = self.r.box_flow = instance.BoxFlow(self.pic, (170, 57, 60, 100))
+        flow.initial_height = 40
+        for i in range(5):
+            flow.update(time.monotonic() - 2 + i * 0.35, self.pic)
+        self.assertTrue(flow.near)
+
+    def test_lost_or_stale_box_cannot_skip_independent_review(self):
+        self.tracked_stop()
+        self.r.box_flow.stamp -= 30
+        self.run_review("absent", "box_flow")
+        self.assertIn("inspect_arrival", self.queries)
+        self.assertFalse(self.r.j.done)
+
+    def test_changed_box_cannot_supply_range(self):
+        self.tracked_stop()
+        self.pic = picture(10, x=40)
+        self.run_review("absent", "box_flow")
+        self.assertIn("inspect_arrival", self.queries)
+        self.assertFalse(self.r.j.done)
+
+    def test_parked_box_and_category_cannot_replace_cloud_checks(self):
+        self.tracked_stop()
+        self.c.use_world = True
+        self.r.j.current["goal"] = "前往椅子附近"
+        lock = self.r.executive.landmark
+        lock.identity = lock.goal_en = "chair"
+        hit = dict(label="chair", x=521, box=[443, 264, 599, 727], score=0.87)
+        with (
+            patch("vocabulary.observe", return_value={-1: hit}),
+            patch.object(self.r, "ask_once", side_effect=AssertionError("cloud")),
+        ):
+            self.run_review("near", "box_flow")
+        self.assertTrue(self.r.j.done)
+        self.assertEqual(
+            self.queries, ["inspect_endpoint", "inspect_arrival", "inspect_endpoint"]
+        )

@@ -56,6 +56,15 @@ class SiteStore:
             position TEXT,observer TEXT,approach TEXT,support INTEGER,seen TEXT,
             PRIMARY KEY(site,run,step));
         CREATE INDEX IF NOT EXISTS instance_history ON object_visits(site,object_id);
+        CREATE VIEW IF NOT EXISTS trusted_visits AS
+            SELECT v.rowid AS visit_id, v.* FROM object_visits v
+            WHERE NOT EXISTS (SELECT 1 FROM rejected_visits r
+                WHERE r.site=v.site AND r.run=v.run AND r.step=v.step);
+        CREATE VIEW IF NOT EXISTS named_places AS
+            SELECT p.id,p.site,CASE WHEN EXISTS (
+                SELECT 1 FROM rejected_visits r WHERE r.site=p.site AND r.node=p.id)
+                AND NOT EXISTS (SELECT 1 FROM trusted_visits t WHERE t.site=p.site AND t.node=p.id)
+                THEN '未绑定地标' ELSE p.name END AS name FROM places p;
         CREATE TABLE IF NOT EXISTS site_experience(
             site TEXT,run TEXT,step INTEGER,kind TEXT,detail TEXT,at TEXT,
             PRIMARY KEY(site,run,step,kind,at));
@@ -76,6 +85,7 @@ class SiteStore:
                 "passages",
                 "blocked",
                 "assessments",
+                "rejected_visits",
                 "map_anchors",
             ):
                 for op in ("INSERT", "UPDATE", "DELETE"):
@@ -128,7 +138,7 @@ class SiteStore:
             if event.get("task_kind") != "revisit":
                 return
             hit = self.db.execute(
-                "SELECT DISTINCT object_id,alias FROM object_visits WHERE site=? AND node=?",
+                "SELECT DISTINCT object_id,alias FROM trusted_visits WHERE site=? AND node=?",
                 (site, node),
             ).fetchall()
             if len(hit) != 1:
@@ -157,7 +167,7 @@ class SiteStore:
         incompatible = set()
         key = target_key(label)
         for oid, trip, name, other, raw in self.db.execute(
-            "SELECT object_id,run,alias,node,position FROM object_visits WHERE site=?",
+            "SELECT object_id,run,alias,node,position FROM trusted_visits WHERE site=?",
             (site,),
         ):
             if key != target_key(name):
@@ -189,6 +199,18 @@ class SiteStore:
             ),
         )
 
+    def reject_visit(self, site, run, step, node, reason):
+        """Quarantine only the semantic binding. Preserve the route and raw observations."""
+        with self.db:
+            inserted = self.db.execute(
+                """INSERT OR REPLACE INTO rejected_visits(site,run,step,node,reason)
+                SELECT site,run,step,node,? FROM object_visits
+                WHERE site=? AND run=? AND step=? AND node=?""",
+                (reason, site, run, step, node),
+            )
+            if inserted.rowcount != 1:
+                raise ValueError("没有匹配的到访记录")
+
     def summary(self, site):
         result = {}
         flagged = {
@@ -212,7 +234,7 @@ class SiteStore:
             support,
             seen,
         ) in self.db.execute(
-            """SELECT rowid,object_id,alias,node,run,position,observer,approach,support,seen FROM object_visits WHERE site=? ORDER BY rowid""",
+            """SELECT visit_id,object_id,alias,node,run,position,observer,approach,support,seen FROM trusted_visits WHERE site=? ORDER BY visit_id""",
             (site,),
         ):
             item = result.setdefault(
@@ -245,7 +267,11 @@ class SiteStore:
             )
         counts = dict(
             self.db.execute(
-                "SELECT kind,count(*) FROM site_experience WHERE site=? GROUP BY kind",
+                """SELECT kind,count(*) FROM site_experience e WHERE site=?
+                   AND (kind!='verified' OR NOT EXISTS (
+                       SELECT 1 FROM rejected_visits r WHERE r.site=e.site
+                       AND r.run=e.run AND r.step=e.step))
+                   GROUP BY kind""",
                 (site,),
             )
         )

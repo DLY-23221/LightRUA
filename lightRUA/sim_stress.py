@@ -5,7 +5,7 @@ import math
 from functools import lru_cache
 from random import Random
 
-from course import LocalCourse
+from course import ContinuousCourse
 from motor_bridge import COMMAND_TIMEOUT_S, Watchdog
 from odometry import wrap
 from simulator import path_for
@@ -68,7 +68,8 @@ def trial(seed, scenario):
         end.y + offset * math.cos(yaw),
         yaw + (0.65 if scenario == "heading" else 0),
     )
-    ctrl = LocalCourse()
+    ctrl = ContinuousCourse()
+    active = None
     drive = SimDrive()
     guard = Watchdog(drive)
     stale = drops = 0
@@ -89,6 +90,7 @@ def trial(seed, scenario):
             if (scenario == "blackout" and 3 <= t < 5.5) or (
                 scenario == "occlusion" and 8 <= t < 9.5
             ):
+                active = None
                 drops += 1
                 if scenario == "occlusion":
                     guard.stop()
@@ -104,9 +106,15 @@ def trial(seed, scenario):
                     speed=[v, 0, rate],
                     waypoints=[[i * 0.14, 0.0, 0.0] for i in range(1, 11)],
                 )
-                cmd = ctrl.command(pred, vars(pose), guide)
+                cmd = ctrl.command(pred, dict(t=t, **vars(pose)), guide)
+                active = pred if ctrl.refresh and cmd else None
                 cmd_deadline = t + COMMAND_TIMEOUT_S
                 guard.apply(t, cmd or [0, 0, 0], t)
+        elif active and t < cmd_deadline:
+            cmd = ctrl.command(active, dict(t=t, **vars(pose)), guide)
+            guard.apply(t, cmd or [0, 0, 0], t, deadline=cmd_deadline)
+            if not cmd:
+                active = None
         stale += int(t >= cmd_deadline and any(drive.cmd))
         halt_ticks += int(not any(drive.cmd))
         vx, vy, w = drive.cmd

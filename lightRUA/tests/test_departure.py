@@ -63,7 +63,7 @@ class StationExit(unittest.TestCase):
                 obs,
                 action="navigate",
                 semantic=semantic,
-                target_identity="红色灭火器",
+                target_identity="白色大门左侧的红色灭火器",
                 target_visible=True,
                 base_y=575,
                 target_x=500 + sign * (40 if turned else 190),

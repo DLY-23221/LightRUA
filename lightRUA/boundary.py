@@ -33,6 +33,60 @@ def route_endpoint(context, anchor, ranking):
     )
 
 
+def visible_start(context, hit):
+    """Only single, unambiguous, distant detections of a bare category at launch."""
+    from vocabulary import NAMES
+
+    step = context["current"]
+    if not (
+        step["kind"] == "go"
+        and hit
+        and not hit.get("tiled")
+        and hit["score"] >= 0.60
+        and hit["label"] in NAMES.values()
+        and not re.search(
+            r"刚才|上次|之前|刚刚|原来|那个|那把|那棵|那台|那座|重访|走回|回到|再去|左前方|右前方",
+            step["goal"],
+        )
+        and category(step["goal"]) == hit["label"]
+        and 310 <= hit["x"] <= 660
+        and hit["box"][3] < 560
+        and not any(
+            context.get(k)
+            for k in (
+                "locked_identity",
+                "exit_landmark",
+                "relocalize",
+                "route",
+                "stops",
+                "short_forward_and_stop",
+                "destination",
+                "map_hint",
+                "prior_sighting",
+                "recheck",
+                "explore",
+            )
+        )
+    ):
+        return
+    return local_goal(
+        dict(
+            scene="前方可见 " + hit["label"],
+            goal_en=hit["label"],
+            match=0,
+            evidence="本地唯一远处候选，仅引导接近",
+            target_identity=hit["label"],
+            target_consistent=True,
+            proximity="distant",
+            target_x=hit["x"],
+            target_box=hit["box"],
+            base_y=hit["box"][3],
+            local=True,
+        ),
+        context,
+    )
+
+
 def known_observation(context, hit, instance):
     step = context["current"]
     angle = context.get("map_hint", {}).get("bearing_deg")

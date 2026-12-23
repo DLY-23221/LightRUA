@@ -14,7 +14,7 @@ from uni_robot_agent.tools import ToolDef, Toolkit, ToolOutput
 
 import adapters
 from instance import pixel_box
-from navigation import approach_angle, landmark_goal
+from navigation import approach_angle, landmark_goal, landmark_reference
 from turns import face_request, initial_request, pure_turn
 
 
@@ -112,6 +112,7 @@ RAMP_RULE = (
     "near_ramp 表示视野内是否存在坡道，侧面也算。不得以中心线未碰到代替整条通路核验。"
 )
 SCHEMAS = {
+    "translate_route": obj(instruction=TEXT),
     "inspect_endpoint": obj(
         near_same=dict(type="boolean"),
         target_x=dict(type="integer", minimum=0, maximum=1000),
@@ -143,12 +144,13 @@ SCHEMAS = {
     ),
 }
 RULES = {
+    "translate_route": "仅把给定的一段步行路线翻译为一句自然英文。保留每个路标、动作、顺序、相对方位和末站停车要求。左转右转写 turn left 或 turn right。不增删步骤，不推断，不重规划。",
     "inspect_endpoint": "第一张为停车实况。若有第二张，是靠近时的旧图。若 current_only 为真，仅按唯一的停车实况独立判断。只判断当前是否停在 goal 指定的同一物体近旁。结合固定背景和 required_appearance 识别目标。允许位于画面边缘或部分出框，但必须在第一张看见可辨认的本体、相邻背景及近处关系。仅在旧图中出现、同类物、已远离或不能确认时 near_same 必须为假。target_x 为当前可见本体中心横坐标，base_y 为当前底部纵坐标，0至1000，底部不可见填0。不判断通行或发动作。",
     "inspect_arrival": "只检查这一张实况和 goal 指定的终点。出发时的左前方或右前方不限制转向后目标在当前画面中的位置，保留物体相对参照物的左右关系。若给出 required_appearance，实况还需符合其外观和固定背景，只有同类物体应报 absent。终点可以位于画面边缘，部分出框时仍须有可辨认的本体与近旁位置证据。先在 evidence 指出终点本体、限定物及与脚下地面的相对位置。只有指定终点已在近处且已满足停靠条件才报 near。可见但中间仍隔着明显一段地面或只在远处报 distant，只有旁边参照物或缺少目标本体报 absent，无法判断报 uncertain。不能凭看见目标、相似环境或其他近处物体推断已到达。不要要求贴近物体。",
     "reconnect": "第一张为实况，第二第三张为路线相邻帧。仅在独特固定地标和通路结构能确认实况位于这段直线通道，且没有跨越岔路或拐角时返回 same_leg 真。可能反向。相似走廊或无法判断填假。",
     "inspect_view": "只核实这张最新照片。visible 表示能明确看见 current.goal 的目的地本身，不能只看到起点、相似物或附近背景。目标由多个特征限定时必须同时符合，如门边的红色灭火器，须看见门和对应红色灭火器。远处不清楚、被遮挡、缺任一要素都填 false。near_ramp 表示附近可见坡道、斜板或台阶。",
     "review": "仅判断是否需要停车重新观察。首张是当前画面，若附第二张则是目标人物或目标地点的参照。疑似到达、路口有歧义、局部指令已不适用、跟随者身份可疑或看不清时选 recheck，其余选 continue。不要输出动作。",
-    "plan": """按顺序拆解用户任务为短小可核验的视觉目标。go 含寻找、穿门、穿越、到达，return 返回本次起点，revisit 再到本次已发现的目标或指定历史地点（goal 写该地点名），follow 持续跟随所描述的人，recall 找回最初跟随的人。跟随只可在最后。只拆解指令，不判断现场通行性或根据画面删减任务。要求危险动作、否定或缺信息请仅返回 help 并用 goal 提问。禁止编造额外任务。第一张为实况，后续图片按 references 数组顺序对应。画面或地点后面的数字是 id，不能按图片顺序解读。明确指定画面 id 的视觉目标须在 goal 中保留该 id。saved_place 是当前场地已知的地点编号和场景描述，重访该编号时无需询问位置，保留前面的步骤，并单列最后一步 revisit。""",
+    "plan": """按顺序拆解用户任务为短小可核验的视觉目标。go 含寻找、穿门、穿越、到达，return 返回本次起点，revisit 再到本次已发现的目标或指定历史地点（goal 写该地点名），follow 持续跟随所描述的人，recall 找回最初跟随的人。“再到”接新目标表示下一站，用 go，只有明确指回已访问地点才用 revisit。跟随只可在最后。只拆解指令，不判断现场通行性或根据画面删减任务。要求危险动作、否定或缺信息请仅返回 help 并用 goal 提问。禁止编造额外任务。第一张为实况，后续图片按 references 数组顺序对应。画面或地点后面的数字是 id，不能按图片顺序解读。明确指定画面 id 的视觉目标须在 goal 中保留该 id。saved_place 是当前场地已知的地点编号和场景描述，重访该编号时无需询问位置，保留前面的步骤，并单列最后一步 revisit。""",
     "observe": """第一张是当前画面，后续按 references 顺序为地点或人物参照。scene 简短描述稳定路标。match 仅在确认是同一观察位置时填相应地点编号，其他情况填0。scene 和 evidence 各用一句简短中文，尽量控制在 60 字内。go 若确实达到本段验收条件（仅看到远处目标、STOP 均不算到达）才选 arrived，返回或重访须匹配指定地点。沿 waypoints 的第一站前进，接近中间站时也要报告 match。没找到可探索未走过的安全分支。navigate 的 instruction 是给 LightNav 的简明英文单段可见路标指令。short_forward_and_stop 为真时，保留前进一小段并停车的要求，英文写明 Walk forward，地标，以及 a short distance and stop。禁止穿越关闭的门、楼梯、拥挤或不明确的区域，无法确定选 help。follow 或 recall 检查人物外观、位置及衣饰是否与目标和参照一致。只在唯一可靠匹配时选 person 并用英文 instruction 指明要跟随的人的衣饰和方位，未看到选 absent，多个候选或不确定选 ambiguous。原地搜索时只判断人是否在当前画面。""",
 }
 
@@ -176,7 +178,7 @@ def local_plan(text):
     if facing:
         text = text[: facing.end("home")]
     chunks = re.split(
-        r"[，,；;→]|(?:然后|接着|最后|再)(?=(?:走到|前往|去往|到达|回到|返回))", text
+        r"[，,；;→]|(?:然后|接着|最后|再)(?=(?:走到|前往|去往|到|回到|返回))", text
     )
     steps = []
     goals = set()
@@ -364,6 +366,19 @@ def goal_observation(context):
         "坐标相对全图0至1000，target_x 为目标中心横坐标，未见填500，base_y 为底部纵坐标，看不清填0。"
         "evidence 只描述识别依据。"
     )
+    if landmark_reference(context.get("current", {}).get("goal", "")):
+        description += (
+            " 目标含相邻参照物。仅在当前全图可见本体和紧邻的指定参照物时，"
+            "在 target_identity 中用中文写出二者的颜色、类别及相对关系。"
+            "不能抄写指令、译文或旧照片来补充缺失的参照物。远处背景不算相邻。"
+            "首次只有同类物体或邻近结构不符时，target_consistent 填假。"
+        )
+    if context.get("locked_identity"):
+        description += (
+            " 本段实例已锁定。逐项核对本体、尺寸特征、容器或支撑物与相邻固定背景。"
+            "不得把参照图中的特征写成实况。原目标离开视野时，即使远处有同类物体也填 absent，"
+            "不要切换实例。证据不足填 uncertain，target_consistent 填假。"
+        )
     if (context.get("route") or {}).get("direction") == "home":
         description += " 本段自主返回本次起点。route_frame 是起点参照。到达只核对起点，允许从其他方向接近。"
     if not measured_route(context):
@@ -404,6 +419,18 @@ def route_instruction(hint):
     # LightNav sees RGB and text, not the planner's map or virtual waypoints.
     # Large turns are aligned separately before opening a navigation session.
     angle = hint.get("turn_deg")
+    if (
+        hint.get("direction") == "home"
+        and hint.get("moving")
+        and hint.get("distance_m")
+        and angle is not None
+        and 35 <= abs(angle) < 70
+    ):
+        side = "left" if angle > 0 else "right"
+        return (
+            f"The destination is now diagonally to your {side}, about {hint['distance_m']:.1f} meters away. "
+            f"Curve {side} on open floor around obstacles and stop at the destination."
+        )
     if not hint.get("distance_m") or angle is None or abs(angle) >= 35:
         return "Stop." if hint.get("direction") == "home" else ROUTE_INSTRUCTION
     direction = "ahead"
@@ -539,6 +566,19 @@ def decide(name, context, images):
         context.pop("detail_x")
     desc = RULES[name]
     schema = SCHEMAS[name]
+    if name == "inspect_endpoint" and context.get("identity_only"):
+        # Separate instance identification from the apparent size of a small object.
+        schema = obj(
+            same_visible=dict(type="boolean"),
+            **{k: v for k, v in schema["properties"].items() if k != "near_same"},
+        )
+        desc = (
+            "只核对这一张实况中是否可辨认同一个目标，不判断远近、是否到达或动作。"
+            "same_visible 为真要求目标本体、required_appearance 和相邻固定参照关系同时符合。"
+            "缺少必要特征、存在多个无法区分的同类物体、仅见反光或无法直接辨认时填假。"
+            "target_x 为本体中心横坐标，base_y 为本体与地面接触点纵坐标，均相对全图0至1000，"
+            "看不清填0。evidence 写当前可见的区别特征与背景关系。"
+        )
     if name == "inspect_view" and "aim_x" in context:
         schema = obj(**schema["properties"], ramp_evidence=TEXT, ramp_path=RAMP)
         desc += " aim_x 是短程通路落点横坐标，左0、中500、右1000。" + RAMP_RULE
@@ -815,7 +855,9 @@ def decide(name, context, images):
     ) and not context.get("tracking")
     if mask_body:
         note += "右侧纯灰区域遮住了相机固定支架，忽略灰区，不能作为目标、环境或通路证据。目标在边缘时以实际可见本体和相邻背景为准。"
-    if name in ("inspect_endpoint", "inspect_arrival"):
+    if name in ("inspect_endpoint", "inspect_arrival") and not context.get(
+        "identity_only"
+    ):
         note += "目标是到物体附近并保留停车间隔，不要求碰触、紧贴或占满画面。小物体即使近处也可能只占少量像素，结合可见底部、地面和相邻固定参照判断。不能把同色的墙面标牌、包装或反光当作目标。"
     content = [
         dict(
@@ -1067,7 +1109,7 @@ class Places:
         # Only include names actually referenced, not the entire site memory.
         rows = self.db.execute(
             """
-            SELECT p.id,p.name FROM places p WHERE p.site=? AND
+            SELECT p.id,p.name FROM named_places p WHERE p.site=? AND
             EXISTS (SELECT 1 FROM usable_passages t WHERE t.site=p.site AND t.b=p.id)
             ORDER BY p.id DESC""",
             (site,),
@@ -1229,7 +1271,7 @@ class Places:
             nodes=[
                 dict(id=i, name=n)
                 for i, n in self.db.execute(
-                    "SELECT id,name FROM places WHERE site=? ORDER BY id", (site,)
+                    "SELECT id,name FROM named_places WHERE site=? ORDER BY id", (site,)
                 )
             ],
             links=[
@@ -1419,6 +1461,7 @@ class Places:
         decode_index.cache_clear()
         with self.db:
             for table in (
+                "rejected_visits",
                 "object_visits",
                 "site_experience",
                 "demos",
@@ -1458,6 +1501,51 @@ def target_key(text):
     )
     text = re.sub(r"^(?:[左右正]前方|前方)的?", "", text)
     return re.sub(r"(?:附近|旁边|跟前|停下|。)+$", "", text)
+
+
+def ordered_destinations(text, steps, known_places=()):
+    """Repair a cloud revisit only for an exact, unreferenced next destination."""
+    text = re.sub(r"\s+", "", text)
+    if re.search(
+        "如果|不要|禁止|否则|或者|刚才|刚刚|上次|之前|原来|先前|重访|再次|再去一次|那[个间把里]|地点|历史|去过|找到的",
+        text,
+    ):
+        return steps
+    parts = re.split(r"[，,；;。！!]", text)
+    if parts and not parts[-1]:
+        parts.pop()
+    if len(parts) != len(steps):
+        return steps
+
+    def destination_key(goal):
+        return target_key(goal).removeprefix("到")
+
+    known = [destination_key(place["name"]) for place in known_places]
+    result = []
+    for clause, step in zip(parts, steps):
+        match = re.fullmatch(
+            r"(?:然后再?|接着|再)(?:到达|到|走到|前往|去往)([一-龥A-Za-z0-9]{2,60})",
+            clause,
+        )
+        if (
+            match
+            and step["kind"] == "revisit"
+            and result
+            and all(s["kind"] == "go" for s in result)
+        ):
+            key = target_key(match[1])
+            previous = known + [destination_key(s["goal"]) for s in result]
+            if (
+                len(key) >= 2
+                and key == destination_key(step["goal"])
+                and all(
+                    label and not (key.endswith(label) or label.endswith(key))
+                    for label in previous
+                )
+            ):
+                step = dict(step, kind="go")
+        result.append(step)
+    return result
 
 
 def unique_target(goal, pairs):

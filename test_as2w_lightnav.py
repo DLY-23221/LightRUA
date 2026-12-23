@@ -94,3 +94,20 @@ class FollowTests(unittest.TestCase):
         for task in ("tracking", "vlnce"):
             calls = self.simulate([GO, STOP, GO], continuous=False, task=task)
             self.assertEqual(calls, ["Move", "Move", "StopMove"])
+
+    def test_trace_is_file_only_with_aligned_frames(self):
+        import tempfile
+        from pathlib import Path
+        from lightRUA.navtrace import Trace, read
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Trace(Path(tmp))
+            with patch.object(client.sys.stdin, "isatty", return_value=True), \
+                    patch.object(client, "Trace", return_value=trace):
+                self.simulate([GO, STOP], continuous=False, task="vlnce")
+            events = list(read(trace.path))
+        self.assertEqual(events[0]["kind"], "segment")
+        self.assertEqual(events[-1]["kind"], "brake")
+        preds = [e for e in events if e["kind"] == "prediction"]
+        self.assertEqual(len(preds), 2)
+        self.assertTrue(all(e["age_ms"] >= 0 for e in preds))
+        self.assertFalse(any("image" in e for e in events))
