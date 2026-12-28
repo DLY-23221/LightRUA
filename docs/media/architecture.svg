@@ -106,7 +106,7 @@
     <path d="M781 438h28m-8 -7l8 7-8 7" stroke="#a6e6dd" stroke-width="2.5" fill="none" />
     <rect x="820" y="412" width="150" height="51" rx="8" fill="#21475a" stroke="#497388" stroke-width="1.8" />
     <text x="895" y="445" font-size="22" font-weight="600" fill="#f6fbff" text-anchor="middle">策略调整</text>
-    <text x="697" y="504" font-size="20" font-weight="500" fill="#a6e6dd" text-anchor="middle">执行报告　·　恢复评估　·　动态重规划</text>
+    <text x="697" y="504" font-size="20" font-weight="500" fill="#a6e6dd" text-anchor="middle">执行报告　·　异常恢复　·　动态重规划</text>
   </g>
   <g transform="translate(414 6)">
     <rect x="393" y="590" width="608" height="188" rx="13" fill="#f0f6fb" stroke="#bfd2e9" stroke-width="1.8" />
