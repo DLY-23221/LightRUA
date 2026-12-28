@@ -25,7 +25,7 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
   <img src="docs/media/map-3d.gif" width="49%" alt="控制台三维环境地图，显示实机采集的彩色点云和导航轨迹">
 </p>
 
-实机记录在 LightRUA 4.0 控制台中回放，同步展示前视画面、底盘反馈和任务进度。
+实机运行前视画面、底盘反馈和工作流程。
 
 <p align="center"><img src="docs/media/navigation.webp" width="100%" alt="多目标导航控制台回放，从前视相机观察目标接近、返程与朝向恢复"></p>
 
@@ -33,19 +33,19 @@ LightRUA 是面向宇树 **As2-W EDU** 的单目视觉导航系统。它结合�
 
 > 一直跟随穿深色牛仔裤的人。
 
-左侧显示行走轨迹、前视画面与底盘反馈，右侧显示跟随指令及执行状态。
+左侧显示行走轨迹、前视画面与底盘反馈，右侧显示 Agent 工作流。
 
 <p align="center"><img src="docs/media/tracking.webp" width="100%" alt="人物跟随实机回放，展示运动轨迹、前视画面和跟随状态"></p>
 
 ### 自主探索与目标搜索
 
-**寻找会议室入口**　机器人绕过立柱，沿玻璃隔断移动，转向敞开的房门。下方为搜索与接近入口的实机片段。
+**寻找会议室入口**
 
 <p align="center"><img src="docs/media/exploration.webp" width="100%" alt="在前视画面中沿玻璃隔断搜索会议室入口"></p>
 
-**搜索小车**　机器人在墙边调整观察方向。控制台同步显示重规划记录、航向变化和局部导航指令。
+**搜索无人小车**
 
-<p align="center"><img src="docs/media/search.webp" width="100%" alt="小车搜索实机片段，机器人调整视角，车辆进入前视画面"></p>
+<p align="center"><img src="docs/media/search.webp" width="100%" alt="无人小车搜索实机片段，机器人调整视角，车辆进入前视画面"></p>
 
 ### 三维重建
 
@@ -55,11 +55,11 @@ LightRUA 使用 [PyCOLMAP](lightRUA/mapping.py) 匹配不同视角下的特征�
 
 ## 系统架构
 
-![LightRUA 4.0 的任务规划、Agent Harness、长期空间记忆与导航控制](docs/media/architecture.svg)
+![LightRUA 4.0 分层架构，System 2 负责任务决策，System 1 负责导航与轨迹跟踪，System 0 负责感知与底盘执行](docs/media/architecture.svg)
 
 | 模块 | 主要功能 | 实现 |
 | --- | --- | --- |
-| 任务规划 | 解析中文指令，绑定目标实例并确定步骤依赖 | [本地任务图](lightRUA/task_graph.py) · Unified Planning · [Qwen4-Max](lightRUA/adapters.py) |
+| 任务规划 | 解析中文指令，绑定目标实例并确定步骤依赖 | [本地任务图](lightRUA/task_graph.py) · Unified Planning · [Qwen多模态大模型](lightRUA/adapters.py) |
 | 技能执行 | 选择导航、跟随和恢复动作，记录执行结果 | [行为树](lightRUA/skill_tree.py) · [Open-RUA](lightRUA/rua_runtime.py) |
 | Agent Harness | 评估目标接近程度与搜索覆盖范围，根据执行反馈调整策略 | [进度监测](lightRUA/harness.py) · [任务执行](lightRUA/mission_runtime.py) · [执行审计](lightRUA/agent_audit.py) |
 | 空间记忆 | 按场地维护地点、目标实例、通路与历史经验 | [场地记忆](lightRUA/site_memory.py) · [地图配准](lightRUA/atlas.py) · [经验检索](lightRUA/experience.py) |
