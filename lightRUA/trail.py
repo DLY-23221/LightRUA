@@ -126,6 +126,7 @@ class Guide:
         self.forward = forward
         self.cursor = min(1, len(reverse) - 1)
         self.turns = 0
+        self.alignment = None
         self.target = self.cursor
 
     def nodes(self):

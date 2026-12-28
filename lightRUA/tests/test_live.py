@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import adapters
 import streams
+from planner import Journey, Places, decide
+from live import Live, TargetCheck
+from motor_bridge import Watchdog, checked_velocity
 from trail import Pose
 
 photo = adapters.sample()
@@ -54,9 +57,6 @@ class StreamTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 streams.Navigator("vlnce")
             connect.return_value.close.assert_called()
-
-
-from planner import Journey, Places, decide
 
 
 class Planning(unittest.TestCase):
@@ -172,10 +172,6 @@ class Planning(unittest.TestCase):
             self.assertEqual(post.call_count, 4)
 
 
-from live import Live, TargetCheck
-from motor_bridge import Watchdog, checked_velocity
-
-
 class Motion(unittest.TestCase):
     def test_deadman(self):
         sport = MagicMock()
@@ -233,8 +229,11 @@ class Motion(unittest.TestCase):
         with patch(
             "live.decide", side_effect=lambda *args: ctl.command("stop", "tab") or {}
         ):
-            ctl.command("preview", "tab", "去门口")
-            ctl.worker.join(2)
+            with ctl.lock:
+                ctl.command("preview", "tab", "去门口")
+                worker = ctl.worker
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
         self.assertFalse(ctl.active)
         self.assertEqual(ctl.status, "已停止")
         self.assertFalse(ctl.db.view(ctl.site)["nodes"])
@@ -267,8 +266,11 @@ class Routine(unittest.TestCase):
             )
 
         with patch("live.decide", side_effect=decide), patch("live.Motor") as m:
-            self.c.command("preview", "a", "跟随黑衣人")
-            self.c.worker.join(2)
+            with self.c.lock:
+                self.c.command("preview", "a", "跟随黑衣人")
+                worker = self.c.worker
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
             self.assertIn("两个候选人", self.c.status)
             m.assert_not_called()
 
@@ -292,9 +294,12 @@ class Routine(unittest.TestCase):
             op.return_value.step.return_value = dict(
                 stop=True, speed=[0, 0, 0], visible=None, ms=100
             )
-            self.c.command("preview", "a", "去会议室")
-            self.c.worker.join(2)
-            self.assertEqual(self.c.index, 0)
+            with self.c.lock:
+                self.c.command("preview", "a", "去会议室")
+                worker = self.c.worker
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(self.c.snapshot("a")["index"], 0)
             self.assertIn("STOP", self.c.status)
             m.assert_not_called()
 
@@ -397,7 +402,7 @@ class Routine(unittest.TestCase):
             )
 
         def segment(*args):
-            positions.append(c.current)
+            positions.append(r.telemetry.current)
             r.sent = True
 
         with (
@@ -409,7 +414,7 @@ class Routine(unittest.TestCase):
         ):
             self.assertIn("通过", r.execute())
         self.assertEqual(positions, [1, 2, 1])
-        self.assertEqual(c.index, 3)
+        self.assertEqual(r.telemetry.index, 3)
         self.assertEqual(len(c.db.view(c.site)["nodes"]), 2)
 
     def test_return_to_explicit_site_node_after_interruption(self):
@@ -514,8 +519,9 @@ class Routine(unittest.TestCase):
             ),
             patch("live.time.sleep"),
         ):
-            self.assertTrue(Run(self.c).ask("observe", {}, [photo])["ok"])
-            self.assertEqual(self.c.calls, 2)
+            r = Run(self.c)
+            self.assertTrue(r.ask("observe", {}, [photo])["ok"])
+            self.assertEqual(r.telemetry.calls, 2)
             self.assertIsNone(self.c.motor)
 
     def test_connect_retry_budget_and_cancel(self):
@@ -538,7 +544,7 @@ class Routine(unittest.TestCase):
             ),
         ):
             self.assertTrue(r.ask("observe", {}, [photo])["ok"])
-            self.assertEqual(c.calls, 3)
+            self.assertEqual(r.telemetry.calls, 3)
         with (
             patch("live.time.sleep"),
             patch(
@@ -725,11 +731,12 @@ class Routine(unittest.TestCase):
             patch.object(r, "frame", side_effect=lambda: (time.monotonic(), photo)),
             patch.object(r, "emit") as emit,
         ):
-            emit.side_effect = lambda *_: setattr(r, "sent", True)
+            emit.side_effect = lambda *_, path=None: setattr(r, "sent", True)
             r.segment("vlnce", "Go")
             self.assertEqual([c.args[0] for c in emit.call_args_list], commands)
             self.assertEqual(r.stops, 1)
 
+    @patch("live.link_up", new=lambda: True)
     def test_manual_pause_and_explicit_continue_does_not_replay(self):
         from live import Run
 
@@ -784,9 +791,14 @@ class Routine(unittest.TestCase):
         self.assertFalse(c.authorized)
 
     def test_preview_result_visible(self):
+        from live import Run
+
         c = self.c
         c.active = True
-        c.pred = {"ms": 200}
+        c.worker = r = Run(c)
+        for resource in (r.tree, r.tools, r.route_vision, r.prefetch):
+            self.addCleanup(resource.close)
+        r.telemetry.pred = {"ms": 200}
         c.finish("只读预览完成")
         self.assertEqual(c.snapshot("t")["pred"], {"ms": 200})
 

@@ -102,7 +102,7 @@ class Lock(unittest.TestCase):
         self.assertFalse(r.executive.sightings)
         self.assertTrue(any(e["kind"] == "landmark_conflict" for e in r.pending))
 
-    def test_recovery_timeout_keeps_flash_for_same_stopped_visual_check(self):
+    def test_recovery_timeout_keeps_max_for_same_stopped_visual_check(self):
         c = Live(":memory:")
         self.addCleanup(c.close)
         c.active = True
@@ -122,7 +122,7 @@ class Lock(unittest.TestCase):
         ):
             r.ask("observe", ctx, [adapters.sample()])
         retry = model.call_args_list[-1].args[1]
-        self.assertEqual(model_for("observe", retry), "qwen3.8-flash")
+        self.assertEqual(model_for("observe", retry), "qwen4-max")
         self.assertEqual(retry["locked_identity"], identity)
         self.assertEqual(model_for("observe", ctx), adapters.MODEL)
         self.assertIsNone(c.motor)
@@ -208,7 +208,7 @@ class Lock(unittest.TestCase):
 
 
 class TimeoutRetry(unittest.TestCase):
-    def test_flash_timeout_retries_flash_on_same_landmark(self):
+    def test_max_timeout_retries_max_on_same_landmark(self):
         c = Live(":memory:")
         self.addCleanup(c.close)
         c.active = True
@@ -223,7 +223,7 @@ class TimeoutRetry(unittest.TestCase):
             r.ask("observe", ctx, [adapters.sample()])
         self.assertEqual(
             [model_for("observe", c.args[1]) for c in model.call_args_list],
-            ["qwen3.8-flash", adapters.MODEL],
+            ["qwen4-max", adapters.MODEL],
         )
         self.assertEqual(model.call_args_list[-1].args[1]["locked_identity"], identity)
-        self.assertEqual(model_for("observe", ctx), "qwen3.8-flash")
+        self.assertEqual(model_for("observe", ctx), "qwen4-max")

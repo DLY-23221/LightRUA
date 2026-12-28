@@ -92,6 +92,7 @@ class Recovery(unittest.TestCase):
             return False if len(angles) == 1 else self.turn(angle)
 
         with (
+            patch.object(type(r), "clock", unittest.mock.Mock(monotonic=lambda: self.t)),
             patch.object(r, "ask", side_effect=self.ask),
             patch.object(r, "frame", side_effect=self.frame),
             patch.object(r, "execute_turn", side_effect=attempt),
@@ -126,6 +127,7 @@ class Recovery(unittest.TestCase):
             return False if len(angles) == 1 else self.turn(angle)
 
         with (
+            patch.object(type(self.r), "clock", unittest.mock.Mock(monotonic=lambda: self.t)),
             patch.object(self.r, "frame", side_effect=self.frame),
             patch.object(self.r, "map_hint", return_value=hint),
             patch.object(self.r, "execute_turn", side_effect=turn),
@@ -237,7 +239,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual([g for g, _ in calls], ["服务台", "服务台"])
         self.assertIn("退至来路观察位", calls[-1][1])
         self.assertEqual(self.actions.count("advance"), 1)
-        self.assertEqual(self.c.index, 1)
+        self.assertEqual(self.r.telemetry.index, 1)
 
     def test_explore_dead_end_without_a_fork_can_change_view(self):
         r = self.r
@@ -264,3 +266,32 @@ class Recovery(unittest.TestCase):
                 r.execute()
         self.assertGreater(self.yaw, 0)
         self.assertEqual(self.r.j.index, 1)
+
+
+class ActiveFallback(unittest.TestCase):
+    def test_unchanged_view_moves_to_new_sector_then_yields(self):
+        f = Recovery()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        r = f.r
+        f.c.motor = object()
+        self.addCleanup(setattr, f.c, "motor", None)
+        with (
+            patch.object(r, "frame", side_effect=f.frame),
+            patch.object(r, "execute_turn", side_effect=f.turn),
+            patch.object(r, "await_stop"),
+            patch.object(r, "ask", side_effect=f.ask),
+            patch.object(f.c.feedback.track, "view", return_value={"still": True}),
+        ):
+            self.assertTrue(r.wait_for_scene(f.pic, "遮挡"))
+            self.assertEqual(f.actions, ["turn"])
+            for _ in range(3):
+                if not r.wait_for_scene(f.pic, "遮挡"):
+                    break
+            self.assertTrue(f.c.paused)
+            saved = f.c.paused_run.mission
+            self.assertIsNot(saved.j, r.j)
+            self.assertEqual(saved.trail.id, r.trail.id)
+            self.assertEqual(saved.j.current, r.j.current)
+            self.assertEqual(saved.j.index, r.j.index)
+            self.assertLessEqual(len(f.actions), 2)

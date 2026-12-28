@@ -80,19 +80,27 @@ class GoalEstimate:
     """A triangulated target can schedule a look, never prove clearance or arrival."""
 
     def __init__(self):
-        self.context = self.xy = None
+        self.context = self.xy = self.tentative = None
+
+    def progress(self, context):
+        # Two intersecting rays may rank a view but cannot steer or certify arrival.
+        if self.context == context:
+            return self.xy or self.tentative
 
     def observe(self, context, hint):
         if context != self.context:
-            self.context, self.xy = context, None
+            self.context, self.xy, self.tentative = context, None, None
         if not hint or not hint.get("xy"):
             return
         xy = tuple(hint["xy"])
-        if self.xy and math.dist(xy, self.xy) > 0.8:
-            self.xy = None
+        old = self.progress(context)
+        if old and math.dist(xy, old) > 0.8:
+            self.xy = self.tentative = None
             return
         if hint.get("inliers", 0) >= 3:
             self.xy = xy
+        elif hint.get("inliers") == 2:
+            self.tentative = xy
 
     def disagrees(self, context, pose, obs):
         """After STOP a distant detection cannot silently replace a nearby landmark."""
@@ -179,8 +187,20 @@ def approach(db, site, goal, pose, image_x, registrations):
         rejected = set(
             db.execute("SELECT run,step FROM rejected_visits WHERE site=?", (site,))
         )
+    excluded = set()
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='navigation_exclusions'"
+    ).fetchone():
+        excluded = {
+            r
+            for (r,) in db.execute(
+                "select run from navigation_exclusions where site=?", (site,)
+            )
+        }
     centers = []
     for ref, t in registrations.items():
+        if ref in excluded:
+            continue
         rows = db.execute(
             """select distinct f.id,f.x,f.y,json_extract(e.data,'$.goal'),json_extract(e.data,'$.step')
             from route_frames f join run_events e on f.run=e.run and f.site=e.site

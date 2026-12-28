@@ -337,7 +337,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(
             events, [first] * 2 + [second] * 2 + [home] * 2 + [second] * 2 + [home] * 2
         )
-        self.assertEqual(c.calls, 0)
+        self.assertEqual(r.telemetry.calls, 0)
 
 
 class CommonFrame(unittest.TestCase):

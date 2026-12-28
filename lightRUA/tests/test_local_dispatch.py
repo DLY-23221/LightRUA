@@ -79,7 +79,7 @@ class LocalDispatch(unittest.TestCase):
                 r.execute()
         turn.assert_called_once_with(-24)
         self.assertEqual(r.j.index, 1)
-        self.assertTrue(
+        self.assertIsNone(
             r.executive.exit_issue(
                 dict(obs, target_visible=True, target_consistent=True), pose, 0
             )

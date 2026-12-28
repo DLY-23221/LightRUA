@@ -20,7 +20,7 @@ class LandmarkProgress(unittest.TestCase):
         c.worker = r
         self.photo = adapters.sample()
         plant = self.plant = c.db.save(c.site, "绿植立柱", self.photo)
-        r.here = c.current = plant
+        r.here = r.telemetry.current = plant
         r.j = Journey(
             [dict(kind="go", goal="绿植立柱"), dict(kind="go", goal=SECOND)], None
         )

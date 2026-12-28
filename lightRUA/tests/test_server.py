@@ -49,6 +49,42 @@ class Shell(unittest.TestCase):
             "X-Console": self.app.state.token,
         }
 
+    def test_brake_photos_never_change_the_prediction_sequence(self):
+        live = self.app.state.live
+        run = "d" * 32
+        with live.lock:
+            live.db.append_events(live.site, run, [
+                dict(kind="front_frame", stamp=10., available=True, step=0),
+                dict(kind="prediction", stamp=11., step=0),
+                dict(kind="front_frame", stamp=12., available=False, step=0),
+            ], images=[(live.site,run,10.,b"brake"), (live.site,run,11.,b"model")])
+        base = f"/api/observation/{run}/"
+        def read(suffix):
+            return self.client.get(base + suffix, headers=self.headers)
+        self.assertEqual(read("1").content, b"model")
+        self.assertEqual(read("1?source=front_frame").content, b"brake")
+        self.assertEqual(read("2?source=front_frame").status_code, 404)
+        self.assertEqual(read("1?source=arbitrary").status_code, 422)
+
+    def test_monitoring_skips_memory_and_heartbeat_skips_full_projection(self):
+        live = self.app.state.live
+        headers = {**self.headers, "X-Live-View": "monitor"}
+        full = self.client.get("/api/live", headers=self.headers).json()
+        self.assertIn("long_memory", full)
+        with patch.object(live.db.store, "summary", return_value={}) as load:
+            compact = self.client.get("/api/live", headers=headers).json()
+            load.assert_not_called()
+            self.assertFalse(compact.keys() & {"graph", "long_memory", "passages"})
+            for key in ["site", "authorized", "version", "active", "status"]:
+                self.assertEqual(compact[key], full[key])
+        with patch.object(live, "snapshot", return_value={}) as render:
+            result = self.client.post(
+                "/api/live", headers=headers,
+                json={"action": "heartbeat", "version": "stale", "pulse": 1},
+            )
+            render.assert_not_called()
+            self.assertEqual(result.json(), {"version": live.version, "authorized": False})
+
     def test_map_build_requires_idle_and_download_is_site_scoped(self):
         live = self.app.state.live
         run = "d" * 32

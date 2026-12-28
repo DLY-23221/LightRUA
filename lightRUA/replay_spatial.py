@@ -204,7 +204,8 @@ def analyze(events):
 
 def growth_boundaries(db, run):
     """Replay only recorded observations and subsequent inference inputs."""
-    from instance import BoxFlow, Growth
+    from harness import approach_boundary
+    from instance import BoxFlow, Growth, turn_shift
 
     def rgb(stamp):
         row = db.execute(
@@ -212,6 +213,18 @@ def growth_boundaries(db, run):
         ).fetchone()
         return row and row[0]
 
+    # A visual_hint is logged after its prediction but uses the pose paired
+    # with that exposure. Never carry a pose across a gap, segment or reset.
+    exposure_poses = {}
+    segment = None
+    for (raw,) in db.execute(
+        "select data from run_events where run=? order by id", (run,)
+    ):
+        e = json.loads(raw)
+        if e["kind"] == "segment":
+            segment = e["t"]
+        elif e["kind"] == "visual_hint" and e.get("pose"):
+            exposure_poses[segment, e["stamp"]] = Pose.from_row(e["pose"])
     answer = seed = tracker = flow = None
     active_seed = watched_box = None
     moved = False
@@ -237,6 +250,8 @@ def growth_boundaries(db, run):
                 watched_box = None
         elif kind == "segment":
             active_seed = tracker = flow = None
+            segment = e["t"]
+            pairs = []
             moved = False
             index = 0
             if (
@@ -266,18 +281,39 @@ def growth_boundaries(db, run):
             active_seed = seed = watched_box = tracker = flow = None
         elif kind == "request" and any(e["speed"]):
             moved = True
-        elif kind in ("prediction", "goal_expansion", "box_expansion") and (
-            tracker or flow
-        ):
+        elif kind in (
+            "prediction",
+            "goal_expansion",
+            "box_expansion",
+            "edge_reframe",
+            "edge_unpaired",
+        ) and (tracker or flow):
             index += 1
             frame = rgb(e["stamp"])
-            hit = tracker and tracker.update(e["stamp"], frame)
-            expanded = flow and flow.update(e["stamp"], frame) is not None and flow.near
+            if not frame:
+                pairs = []
+                continue
+            epoch = e.get("goal_generation")
+            pose = exposure_poses.get((segment, e["stamp"]))
+            pairs = (
+                (pairs[-1:] + [(e["step"], epoch, e["stamp"], pose)]) if pose else []
+            )
+
+            def shift(track):
+                return turn_shift(pairs, e["step"], epoch, track.stamp, e["stamp"])
+
+            hit = tracker and tracker.update(e["stamp"], frame, shift=shift(tracker))
+            expanded = (
+                flow
+                and flow.update(e["stamp"], frame, shift=shift(flow)) is not None
+                and flow.near
+            )
             if not moved or not (hit or expanded or (flow and flow.review_on_loss)):
                 continue
             info = (
                 dict(
                     source="visual_edge" if tracker.edge else "visual_growth",
+                    visual_decision=approach_boundary(tracker, flow, None),
                     seed=tracker.seed,
                     component=tracker.last,
                     rapid_expansion=tracker.rapid_expansion,

@@ -174,6 +174,14 @@ class Field(unittest.TestCase):
         self.assertEqual(r.j.index, 1)
         self.assertNotEqual(r.j.start, r.j.previous_place)
 
+    def test_map_response_is_detached_from_the_cached_route(self):
+        c = self.c
+        first = c.spatial_view()
+        first["track"].append([10, 20])
+        first["nodes"].append({"id": 7})
+        self.assertFalse(c.spatial_view()["track"])
+        self.assertFalse(c.spatial_view()["nodes"])
+
     def test_live_plan_disappears_with_stale_pose_or_wrong_epoch(self):
         import time
 

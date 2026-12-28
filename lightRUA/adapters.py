@@ -2,8 +2,9 @@
 
 import base64
 import json
-import socket
 import os
+from contextvars import ContextVar
+import socket
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -19,7 +20,7 @@ import provider
 ROOT = Path(__file__).resolve().parent
 PHOTO = Path(os.environ.get("LIGHTRUA_SAMPLE", ROOT / "tests/scene.jpg"))
 
-MODEL = "qwen3.8-flash"
+MODEL = "qwen4-max"
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -125,15 +126,77 @@ def warm_dns():
         pass  # Keep local camera access independent of the cloud account.
 
 
+usage = ContextVar("qwen_usage", default=None)
+fast_path = ContextVar("qwen_fast_path", default=False)
+
+
+def reasoning_policy():
+    return (
+        "adaptive"
+        if os.getenv("LIGHTRUA_QWEN_REASONING", "adaptive") == "adaptive"
+        else "none"
+    )
+
+
+def reasoning_trigger(name, context):
+    if fast_path.get() or reasoning_policy() != "adaptive" or context.get("correction"):
+        return None
+    if name == "plan":
+        return "plan"
+    if (
+        name == "inspect_endpoint"
+        and context.get("endpoint_dispute")
+        and not context.get("identity_only")
+    ):
+        return "endpoint_dispute"
+    if name != "observe" or (context.get("current") or {}).get("kind") in (
+        "recall",
+        "follow",
+    ):
+        return None
+    if context.get("recovery_context"):
+        return "supervised_recovery"
+    retry = (context.get("execution") or {}).get("replan") or {}
+    if retry.get("attempt", 0) >= 2:
+        return "recovery"
+    if context.get("候选消歧"):
+        return "disambiguation"
+    return None
+
+
+def effort(name, context):
+    trigger = reasoning_trigger(name, context)
+    return (
+        "high"
+        if trigger in ("supervised_recovery", "endpoint_dispute")
+        else "low"
+        if trigger
+        else "none"
+    )
+
+
 def request_model(payload):
     # One model for console diagnostics, foreground decisions and retries.
-    payload = dict(payload, model=MODEL, reasoning={"effort": "none"})
+    level = (payload.get("reasoning") or {}).get("effort")
+    name = payload["tools"][0]["name"]
+    if not (
+        level == "high"
+        and name in ("observe", "inspect_endpoint")
+        or level == "low"
+        and name in ("plan", "observe")
+    ):
+        level = "none"
+    payload = dict(payload, model=MODEL, reasoning={"effort": level}, store=False)
+    usage.set(None)
     host = provider._host()
     addresses = model_addresses(host)
     addr = addresses[0]
     url = "https://" + addr + "/compatible-mode/v1/responses"
-    name = payload["tools"][0]["name"]
-    timeout = {"plan": 35, "observe": 18, "inspect_view": 7, "review": 7}.get(name, 30)
+    timeout = (
+        55
+        if level == "high"
+        else {"plan": 35, "observe": 18, "inspect_view": 7, "review": 7}.get(name, 30)
+    )
     try:
         r = pooled_client(host).post(
             url,
@@ -160,7 +223,22 @@ def request_model(payload):
     with _dns_lock:
         if _recent.get(host, (0, None))[1] != addr or _recent[host][0] <= monotonic():
             _recent[host] = (monotonic() + 600, addr)
-    return r.json()
+    reply = r.json()
+    # Retain only provider counters. Ignore all intermediate reasoning items.
+    stats = reply.get("usage") or {}
+    details = stats.get("output_tokens_details") or {}
+    usage.set(
+        {
+            k: v
+            for k, v in dict(
+                input_tokens=stats.get("input_tokens"),
+                output_tokens=stats.get("output_tokens"),
+                reasoning_tokens=details.get("reasoning_tokens"),
+            ).items()
+            if type(v) is int and v >= 0
+        }
+    )
+    return reply
 
 
 def inspect_image(jpeg):
@@ -274,7 +352,7 @@ def probe(name, jpeg=None):
         )
         return dict(ok=True, ms=round((monotonic() - started) * 1000), **result)
     except FileNotFoundError:
-        error = "找不到 LightRUA 样图"
+        error = "找不到 camera/img.jpg 样图"
     except ConnectionRefusedError:
         error = "LightNav 未监听本机 8050 端口"
     except provider.ProviderError:

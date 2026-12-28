@@ -3,6 +3,8 @@
 from functools import lru_cache
 from threading import Lock
 
+RECOVERIES = ("restart_leg", "retreat", "scan_left", "scan_right")
+
 # Preconditions, expected effects and the state to re-evaluate on failure.
 CAPABILITIES = {
     "route_follow": (("located", "known"), "viewpoint", "route"),
@@ -14,11 +16,53 @@ CAPABILITIES = {
     "turn_relative": (("heading",), "oriented", "odometry"),
     "face_landmark": (("located", "bearing"), "oriented", "bearing"),
     "move_to_view": (("located", "observer"), "viewpoint", "route"),
-    **{
-        name: (("recoverable",), "viewpoint", "replan")
-        for name in ("restart_leg", "retreat", "scan_left", "scan_right")
-    },
+    "inspect_detail": (("recoverable",), "viewpoint", "identity"),
+    **{name: (("recoverable",), "viewpoint", "replan") for name in RECOVERIES},
 }
+
+
+def interrupted(value):
+    """A segment yielded control before carrying out its intended action."""
+    return value is False or (
+        isinstance(value, str) and value in ("recheck_course", "flank_review")
+    )
+
+
+def outcome(skill, value):
+    """Interpret each skill's return contract identically in the tree and executor."""
+    if (
+        skill
+        in (
+            "observe_scene",
+            "inspect_detail",
+            "turn_relative",
+            "face_landmark",
+            "move_to_view",
+        )
+        and not value
+    ):
+        return "no_execution"
+    if interrupted(value) or (skill in RECOVERIES and not value):
+        return "partial_motion"
+    # A normal LightNav segment returns None. A visit needs separate evidence.
+    return "complete"
+
+
+def valid_proposal(plan, facts, first):
+    """Replay expected effects against current facts before accepting a plan."""
+    if not isinstance(plan, (list, tuple)) or not plan or plan[0] != first:
+        return False
+    state = set(facts)
+    for name in plan:
+        if name not in (first, "observe_scene", "navigate") or name not in CAPABILITIES:
+            return False
+        pre, effect, _ = CAPABILITIES[name]
+        if not state.issuperset(pre) or effect in state:
+            return False
+        state.add(effect)
+    return "visited" in state
+
+
 _lock = Lock()
 
 

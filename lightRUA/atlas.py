@@ -2,6 +2,8 @@
 
 import json
 import math
+
+import intent
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -10,8 +12,12 @@ from itertools import combinations
 
 def goal_key(text):
     text = re.sub(r"\s+", "", text).casefold().strip("。，.")
-    text = re.sub(r"^(?:请)?(?:前往|走到|移动到|到达|去找|找到|寻找)", "", text)
-    return re.sub(r"(?:附近|跟前|旁边停下|处停下)$", "", text)
+    text = re.sub(
+        r"^(?:请)?(?:前往|走到|移动到|到达|去找|找到|寻找|去往|去)(?:[左右正]?前方的?)?",
+        "",
+        text,
+    )
+    return intent.destination(text)
 
 
 @dataclass(frozen=True)

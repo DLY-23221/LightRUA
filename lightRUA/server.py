@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import adapters
 from live import Live
+import runtime_build
 from mission import ACTIVE, Mission
 from route_review import review
 from turns import missing_final_heading
@@ -66,6 +67,7 @@ class LiveCommand(BaseModel):
     site: str = Field(default="", max_length=40)
     pulse: int = 0
     sent_ms: int = 0
+    frame_stamp: float | None = None
 
 
 class Correction(BaseModel):
@@ -90,6 +92,7 @@ class Assessment(BaseModel):
     setting: Literal["same", "different", "novel", "unknown"]
     outcome: Literal["unknown", "success", "failed", "aborted"]
     collision: bool | None = None
+    exclude_learning: bool = False
     interventions: int | None = Field(default=None, ge=0)
     reference_m: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=1000)
@@ -116,12 +119,14 @@ class FeedbackClock(threading.Thread):
     def run(self):
         while not self.closed.is_set():
             start = time.monotonic()
-            try:
-                self.live.tick()
-            except Exception as exc:
-                with self.live.lock:
+            # A tick and its error handler own the same run. A new request
+            # cannot take over in the interval between failure and cleanup.
+            with self.live.lock:
+                try:
+                    self.live.tick()
+                except Exception as exc:
                     self.live.finish(f"反馈时钟异常 · {type(exc).__name__}，请核实停车")
-            period = 0.025 if self.live.active and self.live.driving else 0.08
+                period = 0.025 if self.live.active and self.live.driving else 0.08
             self.closed.wait(max(0.0, start + period - time.monotonic()))
 
     def close(self):
@@ -150,18 +155,24 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
         clock = FeedbackClock(live)
         clock.start()
         if prewarm:
+            warm_version = live.version
+
+            def warming():
+                return (
+                    live.version == warm_version
+                    and not live.active
+                    and not timer.done()
+                )
 
             def warm():
                 try:
-                    nav = live.engines.open(
-                        "vlnce", lambda: not live.active and not timer.done()
-                    )
+                    nav = live.engines.open("vlnce", warming)
                     nav.close()
                     status = "LightNav 预热完成"
                 except Exception as exc:
                     status = "LightNav 预热未完成 · " + type(exc).__name__
                 with live.lock:
-                    if not live.active:
+                    if warming():
                         live.note(status)
 
             live.note("正在预热 LightNav")
@@ -236,9 +247,19 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
         ctl.last_seen = time.monotonic()
         return ctl.state(tab)
 
+    def live_view(request, *, pulse=False):
+        live = app.state.live
+        compact = request.headers.get("x-live-view") == "monitor"
+        if pulse and compact:
+            return live.pulse_receipt(request.state.tab)
+        return live.snapshot(request.state.tab, memory=not compact)
+
     @app.get("/api/live")
     async def read_live(request: Request):
-        return app.state.live.snapshot(request.state.tab)
+        return dict(
+            live_view(request),
+            outdated=runtime_build.outdated(),
+        )
 
     @app.post("/api/live")
     async def control_live(data: LiveCommand, request: Request):
@@ -252,17 +273,23 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
                 data.version,
                 data.pulse,
                 data.sent_ms,
+                data.frame_stamp,
             )
         except (ValueError, OSError) as exc:
             raise HTTPException(
                 409, str(exc) if isinstance(exc, ValueError) else "设备或服务不可用"
             ) from None
-        return live.snapshot(request.state.tab)
+        return live_view(request, pulse=data.action in ("heartbeat", "authorize", "hold"))
 
     @app.get("/api/frame")
     async def frame():
         try:
-            return Response(app.state.live.camera.latest()[1], media_type="image/jpeg")
+            stamp, jpeg = app.state.live.camera.latest()
+            return Response(
+                jpeg,
+                media_type="image/jpeg",
+                headers={"X-Frame-Stamp": str(stamp), "Cache-Control": "no-store"},
+            )
         except RuntimeError:
             raise HTTPException(409, "无实时画面") from None
 
@@ -294,6 +321,24 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
             events[-1]["missing_final_heading"] = True
         return events
 
+    @app.get("/api/evidence/{run}")
+    async def evidence(run: str):
+        import experience
+        import harness
+
+        live = app.state.live
+        with live.lock:
+            if live.active:
+                raise HTTPException(409, "任务结束后可回放")
+            events = live.db.events(live.site, run)
+            if not events:
+                raise HTTPException(404, "记录不存在")
+            return dict(
+                **harness.summary(events),
+                examples=experience.review(live.db.db, live.site, run),
+                routes=experience.route_review(live.db.db, live.site, run),
+            )
+
     @app.get("/api/assess/{run}")
     async def read_result(run: str):
         live = app.state.live
@@ -321,7 +366,7 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
             return {"saved": True}
 
     @app.get("/api/observation/{run}/{index}")
-    async def observation(run: str, index: int):
+    async def observation(run: str, index: int, source: Literal["prediction", "front_frame"] = "prediction"):
         live = app.state.live
         with live.lock:
             if live.active:
@@ -329,10 +374,11 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
             stamps = [
                 e["stamp"]
                 for e in live.db.events(live.site, run)
-                if e["kind"] == "prediction" and "stamp" in e
+                if e["kind"] == source and "stamp" in e
+                and (source == "prediction" or e.get("available"))
             ]
             if not 1 <= index <= len(stamps):
-                raise HTTPException(404, "没有预测")
+                raise HTTPException(404, "没有对应观测")
             pic = live.db.db.execute(
                 "SELECT jpeg FROM run_rgb WHERE site=? AND run=? AND stamp=?",
                 (live.site, run, stamps[index - 1]),
@@ -387,6 +433,21 @@ def create_app(path, enable_drive=False, trial_only=False, prewarm=False):
             raise HTTPException(409, str(error)) from None
         finally:
             reviewing.release()
+
+    @app.get("/api/site-scan/{layer}")
+    def site_scan(layer: Literal["plan", "room", "observations"], rev: str):
+        live = app.state.live
+        with live.lock:
+            scan = live.scan
+            if not scan or scan.info["site"] != live.site or rev != scan.rev:
+                raise HTTPException(404, "当前场地无对应底图")
+            if layer == "observations":
+                return dict(version=scan.changes, points=scan.samples())
+            if layer == "plan":
+                return FileResponse(scan.root / "plan.png", media_type="image/png")
+            return FileResponse(
+                scan.root / "room.ply", media_type="application/octet-stream"
+            )
 
     @app.get("/api/map-ply")
     def map_file(run: str):

@@ -13,7 +13,8 @@ from PIL import Image, ImageDraw
 from uni_robot_agent.tools import ToolDef, Toolkit, ToolOutput
 
 import adapters
-from instance import pixel_box
+import intent
+from instance import MOUNT_OUTLINES, pixel_box
 from navigation import approach_angle, landmark_goal, landmark_reference
 from turns import face_request, initial_request, pure_turn
 
@@ -26,20 +27,7 @@ def mask_bracket(frame):
     if abs(w / h - 16 / 9) > 0.02:
         return
     draw = ImageDraw.Draw(frame)
-    for outline in (
-        [(251, 21), (267, 0), (320, 0), (384, 21), (384, 41), (326, 30), (253, 24)],
-        [
-            (384, 25),
-            (384, 216),
-            (334, 216),
-            (321, 163),
-            (327, 147),
-            (322, 114),
-            (286, 89),
-            (285, 76),
-            (298, 64),
-        ],
-    ):
+    for outline in MOUNT_OUTLINES:
         draw.polygon(
             [(round(x * w / 384), round(y * h / 216)) for x, y in outline],
             fill=(128, 128, 128),
@@ -145,10 +133,10 @@ SCHEMAS = {
 }
 RULES = {
     "translate_route": "仅把给定的一段步行路线翻译为一句自然英文。保留每个路标、动作、顺序、相对方位和末站停车要求。左转右转写 turn left 或 turn right。不增删步骤，不推断，不重规划。",
-    "inspect_endpoint": "第一张为停车实况。若有第二张，是靠近时的旧图。若 current_only 为真，仅按唯一的停车实况独立判断。只判断当前是否停在 goal 指定的同一物体近旁。结合固定背景和 required_appearance 识别目标。允许位于画面边缘或部分出框，但必须在第一张看见可辨认的本体、相邻背景及近处关系。仅在旧图中出现、同类物、已远离或不能确认时 near_same 必须为假。target_x 为当前可见本体中心横坐标，base_y 为当前底部纵坐标，0至1000，底部不可见填0。不判断通行或发动作。",
-    "inspect_arrival": "只检查这一张实况和 goal 指定的终点。出发时的左前方或右前方不限制转向后目标在当前画面中的位置，保留物体相对参照物的左右关系。若给出 required_appearance，实况还需符合其外观和固定背景，只有同类物体应报 absent。终点可以位于画面边缘，部分出框时仍须有可辨认的本体与近旁位置证据。先在 evidence 指出终点本体、限定物及与脚下地面的相对位置。只有指定终点已在近处且已满足停靠条件才报 near。可见但中间仍隔着明显一段地面或只在远处报 distant，只有旁边参照物或缺少目标本体报 absent，无法判断报 uncertain。不能凭看见目标、相似环境或其他近处物体推断已到达。不要要求贴近物体。",
+    "inspect_endpoint": "第一张为停车实况。若有第二张，是靠近时的旧图。若 current_only 为真，仅按唯一的停车实况独立判断。只判断当前是否停在 goal 指定的同一物体近旁。结合固定背景和 required_appearance 识别目标。允许位于画面边缘或部分出框，但必须在第一张看见可辨认的本体及近处关系，已绑定时原参照出框不构成矛盾。仅在旧图中出现、同类物、已远离或不能确认时 near_same 必须为假。target_x 为当前可见本体中心横坐标，base_y 为当前底部纵坐标，0至1000，底部不可见填0。不判断通行或发动作。",
+    "inspect_arrival": "只检查这一张实况和 goal 指定的终点。出发时的左前方或右前方不限制转向后目标在当前画面中的位置，保留物体相对参照物的左右关系。若给出 required_appearance，实况还需符合本体外观，原参照出框不构成矛盾，只有同类物体应报 absent。终点可以位于画面边缘，部分出框时仍须有可辨认的本体与近旁位置证据。先在 evidence 指出终点本体、限定物及与脚下地面的相对位置。只有指定终点已在近处且已满足停靠条件才报 near。可见但中间仍隔着明显一段地面或只在远处报 distant，只有旁边参照物或缺少目标本体报 absent，无法判断报 uncertain。不能凭看见目标、相似环境或其他近处物体推断已到达。不要要求贴近物体。",
     "reconnect": "第一张为实况，第二第三张为路线相邻帧。仅在独特固定地标和通路结构能确认实况位于这段直线通道，且没有跨越岔路或拐角时返回 same_leg 真。可能反向。相似走廊或无法判断填假。",
-    "inspect_view": "只核实这张最新照片。visible 表示能明确看见 current.goal 的目的地本身，不能只看到起点、相似物或附近背景。目标由多个特征限定时必须同时符合，如门边的红色灭火器，须看见门和对应红色灭火器。远处不清楚、被遮挡、缺任一要素都填 false。near_ramp 表示附近可见坡道、斜板或台阶。",
+    "inspect_view": "只核实这张最新照片。visible 表示能明确看见 current.goal 的目的地本身，不能只看到起点、相似物或附近背景。参照用于消歧，已绑定目标的参照出框不构成矛盾。未见本体、多个候选无法区分时填 false。near_ramp 表示附近可见坡道、斜板或台阶。",
     "review": "仅判断是否需要停车重新观察。首张是当前画面，若附第二张则是目标人物或目标地点的参照。疑似到达、路口有歧义、局部指令已不适用、跟随者身份可疑或看不清时选 recheck，其余选 continue。不要输出动作。",
     "plan": """按顺序拆解用户任务为短小可核验的视觉目标。go 含寻找、穿门、穿越、到达，return 返回本次起点，revisit 再到本次已发现的目标或指定历史地点（goal 写该地点名），follow 持续跟随所描述的人，recall 找回最初跟随的人。“再到”接新目标表示下一站，用 go，只有明确指回已访问地点才用 revisit。跟随只可在最后。只拆解指令，不判断现场通行性或根据画面删减任务。要求危险动作、否定或缺信息请仅返回 help 并用 goal 提问。禁止编造额外任务。第一张为实况，后续图片按 references 数组顺序对应。画面或地点后面的数字是 id，不能按图片顺序解读。明确指定画面 id 的视觉目标须在 goal 中保留该 id。saved_place 是当前场地已知的地点编号和场景描述，重访该编号时无需询问位置，保留前面的步骤，并单列最后一步 revisit。""",
     "observe": """第一张是当前画面，后续按 references 顺序为地点或人物参照。scene 简短描述稳定路标。match 仅在确认是同一观察位置时填相应地点编号，其他情况填0。scene 和 evidence 各用一句简短中文，尽量控制在 60 字内。go 若确实达到本段验收条件（仅看到远处目标、STOP 均不算到达）才选 arrived，返回或重访须匹配指定地点。沿 waypoints 的第一站前进，接近中间站时也要报告 match。没找到可探索未走过的安全分支。navigate 的 instruction 是给 LightNav 的简明英文单段可见路标指令。short_forward_and_stop 为真时，保留前进一小段并停车的要求，英文写明 Walk forward，地标，以及 a short distance and stop。禁止穿越关闭的门、楼梯、拥挤或不明确的区域，无法确定选 help。follow 或 recall 检查人物外观、位置及衣饰是否与目标和参照一致。只在唯一可靠匹配时选 person 并用英文 instruction 指明要跟随的人的衣饰和方位，未看到选 absent，多个候选或不确定选 ambiguous。原地搜索时只判断人是否在当前画面。""",
@@ -162,6 +150,8 @@ def model_for(name, context):
 def local_plan(text):
     """Compile explicit ordered instructions. Unknown syntax stays with the semantic parser."""
     text = re.sub(r"\s+", "", text).strip("。！!")
+    if intent.recent_target(text):
+        return [dict(kind="revisit", goal=text)]
     if re.fullmatch(
         r"(?:重访|再去一次)(?:上次|之前)(?:去过|到达|找到|走到)的[一-龥A-Za-z0-9]{2,40}",
         text,
@@ -246,7 +236,7 @@ def local_plan(text):
             goal,
         ):
             return
-        key = re.sub(r"(?:跟前|附近|旁边|前面)$", "", goal)
+        key = intent.destination(goal)
         if len(key) < 2 or key in goals:
             return
         goals.add(key)
@@ -319,7 +309,11 @@ def bind_approach(obs, side):
 
 
 def image_layout(name, context):
-    detail_x = context.get("detail_x") if name in ("inspect_view", "observe") else None
+    detail_x = (
+        context.get("detail_x")
+        if name in ("inspect_view", "observe", "inspect_endpoint")
+        else None
+    )
     if name == "observe" and context.get("lock_landmark"):
         cue = context.get("prior_sighting") or {}
         # An unpaired or distant old image is appearance-only. Never crop
@@ -328,6 +322,12 @@ def image_layout(name, context):
         if angle is not None and abs(angle) <= 50:
             detail_x = 500 - 10 * angle
     full_size = 512 if name == "review" else 896
+    if (
+        name == "inspect_endpoint"
+        and context.get("endpoint_dispute")
+        and detail_x is None
+    ):
+        full_size = 1536
     if name == "inspect_view" and "aim_x" in context and detail_x is None:
         # Keep the floor and the object at the same scale during a
         # corridor-only recheck. No enlargement of archived thumbnails.
@@ -359,34 +359,65 @@ def goal_observation(context):
         "只做目标识别和定位。不要评估能否通过、选择动作、提出停车或路线建议。"
         "第一张是当前全图，右侧固定黑色支架属于机身。后续照片依次对应 references，不能证明当前可见或到达。"
         "scene 简述固定地标。match 只在同一地点时返回参照地点编号，否则0。"
-        "出发视角的左右提示不限定转向后的画面位置。若仍隔着一段地面，填 distant。"
-        "proximity 只看当前图与本段终点的关系。目标本体与限定特征都在近旁为 near，仍有距离为 distant，未见 absent，不能确认 uncertain。"
+        "出发视角的左右提示不限定转向后的画面位置。附近、跟前和前方不要求贴近或居中。"
+        "proximity 只看当前图与本段终点的关系。目标本体已在自然停靠范围内为 near，允许保留地面间隔，仍有距离为 distant，未见 absent，不能确认 uncertain。"
         "上一站和中间站都不算终点。返回或重访必须匹配 destination 才算 near。"
         "target_consistent 表示当前目标身份与限定及 locked_identity 一致。target_identity 描述本体和固定背景，未见填未见。"
         "坐标相对全图0至1000，target_x 为目标中心横坐标，未见填500，base_y 为底部纵坐标，看不清填0。"
+        "alternatives 只是同场地相似记忆，可能重复或已变化，不按次数认定身份。session.target 是目的地，selector 用于消歧。observations 是本次先前观测，prior_instance 是同场地历史候选，均不代表当前可见、距离或已到达。"
         "evidence 只描述识别依据。"
     )
-    if landmark_reference(context.get("current", {}).get("goal", "")):
+    if intent.endpoint_kind(context.get("current", {}).get("goal", "")) == "threshold":
+        fields.update(
+            entry_side=enum("outside", "inside", "unknown"),
+            room_evidence=enum("compatible", "contradicted", "unknown"),
+        )
         description += (
+            " 仅根据第一张图，entry_side 表示相机还在目标入口外侧 outside、已在房间内 inside 或无法确定 unknown。"
+            "坐标指门槛中心。看得见入口但房间身份尚不明确时仍提供门槛坐标，target_consistent 填否，不能从门外看到室内不等于房间类型不符。room_evidence 表示门牌或室内功能特征与目标类别吻合 compatible、明确冲突 contradicted、无依据 unknown。仅有敞开的门不代表吻合。"
+        )
+        description += " 目标是入口。室内陈设只作为房间用途证据，不能用桌椅的中心、框或底边代替入口。"
+        if context.get("entry_history"):
+            fields["entry_transition"] = enum(
+                "at_threshold", "approaching", "passed", "unknown"
+            )
+            description += (
+                " references 中 entry_history 是紧接停车前按时间排序的本段画面。结合这些帧和当前实况判断入口相对相机的变化。"
+                "仅能连续看到同一开口逼近，且第一张实况仍在该门槛附近，才填 at_threshold。仍在靠近填 approaching，越过入口进入内部填 passed，缺少开口依据填 unknown。不能只凭桌椅判断已到入口。"
+            )
+    if landmark_reference(context.get("current", {}).get("goal", "")):
+        states = ["adjacent", "contradicted", "ambiguous", "unseen"]
+        if context.get("prior_sighting"):
+            states.append("same_sighting")
+            description += " 若本次此前目击照片明确展示指定关系，且当前可见本体与该实例有可辨识的独特外观对应，可填 same_sighting。仅类别相同不算。"
+        fields["anchor_state"] = enum(*states)
+        description += (
+            " anchor_state 描述实况本体与指定参照的关系，相符 adjacent，明确矛盾 contradicted，多个同类无法区分 ambiguous，参照物出框或遮挡 unseen。"
             " 目标含相邻参照物。仅在当前全图可见本体和紧邻的指定参照物时，"
             "在 target_identity 中用中文写出二者的颜色、类别及相对关系。"
             "不能抄写指令、译文或旧照片来补充缺失的参照物。远处背景不算相邻。"
-            "首次只有同类物体或邻近结构不符时，target_consistent 填假。"
+            "参照用于首次消歧，目的地是本体。首次存在同类歧义或明确矛盾时填假。"
         )
     if context.get("locked_identity"):
         description += (
-            " 本段实例已锁定。逐项核对本体、尺寸特征、容器或支撑物与相邻固定背景。"
+            " 本段实例已锁定。优先辨认本体、外观和连续位置。视角变化使参照物出框或遮挡时不否定原实例，偶然背景不是新条件。"
             "不得把参照图中的特征写成实况。原目标离开视野时，即使远处有同类物体也填 absent，"
             "不要切换实例。证据不足填 uncertain，target_consistent 填假。"
         )
-    if (context.get("route") or {}).get("direction") == "home":
+    if (context.get("current", {}).get("kind") == "return" and context.get("destination")
+            and context["destination"] == context.get("session", {}).get("home")):
+        description += (
+            " 此次返回的目标是出发时相机所在的位置。按编号匹配出发位置参照中的整体空间布局，允许视角变化。"
+            "对照地点、去程目标和背景物体不定义起点。route_frame 是当前路标，可能还在途中。"
+        )
+    elif (context.get("route") or {}).get("direction") == "home":
         description += " 本段自主返回本次起点。route_frame 是起点参照。到达只核对起点，允许从其他方向接近。"
     if not measured_route(context):
         fields["goal_en"] = TEXT
         description += (
             "goal_en 将本段目标译为简短英文名词短语，保留颜色、左右和参照关系。即使不可见也照译，禁止动作、建议或否定句。"
             "出发时的左前方或右前方不限定转向后的画面位置，物体相对固定参照物的关系仍须一致。"
-            "目标可见时 goal_en 删除出发视角的左前、右前提示，保留相对固定参照物的位置。用与独立核验一致的标准，若脚下到目标仍隔着明显一段地面，填 distant，不能只凭目标清晰填 near。"
+            "目标可见时 goal_en 删除出发视角的左前、右前提示，保留相对固定参照物的位置。用与独立核验一致的标准，若仍需明显前进才能接近，填 distant，不能只凭目标清晰填 near。"
             "waypoints 非空时 goal_en 译下一路标名称，不提前导航到终点。"
         )
     if (
@@ -518,6 +549,12 @@ def local_goal(obs, context):
         ).strip(" ,")
         if current:
             goal = current
+        if context.get("locked_identity") and landmark_reference(
+            context.get("current", {}).get("goal", "")
+        ):
+            goal = re.split(
+                r" +(?:beside|next to|near|adjacent to) +", goal, maxsplit=1, flags=re.I
+            )[0]
     action = "navigate"
     instruction = f"Walk to the open space in front of {goal} and stop."
     if (
@@ -544,11 +581,18 @@ def local_goal(obs, context):
             "along" if "沿" in directive else "into" if "进" in directive else "through"
         )
         instruction = f"Walk {verb} {goal} and stop."
+    elif (
+        intent.endpoint_kind(context.get("current", {}).get("goal", "")) == "threshold"
+    ):
+        instruction = (
+            f"Approach {goal} and stop outside the doorway before crossing it."
+        )
     elif not visible:
         instruction = f"Look for {goal}, approach it and stop nearby."
     return dict(
         obs,
         goal_en=goal,
+        endpoint_kind=intent.endpoint_kind(context.get("current", {}).get("goal", "")),
         semantic=True,
         action=action,
         instruction=instruction,
@@ -558,10 +602,14 @@ def local_goal(obs, context):
 
 
 def decide(name, context, images):
+    effort = adapters.effort(name, context)
     relation = None
     departure = None
     full_size, detail_x = image_layout(name, context)
-    if name in ("inspect_view", "observe") and "detail_x" in context:
+    if (
+        name in ("inspect_view", "observe", "inspect_endpoint")
+        and "detail_x" in context
+    ):
         context = context.copy()
         context.pop("detail_x")
     desc = RULES[name]
@@ -574,16 +622,31 @@ def decide(name, context, images):
         )
         desc = (
             "只核对这一张实况中是否可辨认同一个目标，不判断远近、是否到达或动作。"
-            "same_visible 为真要求目标本体、required_appearance 和相邻固定参照关系同时符合。"
+            "same_visible 为真要求同一个目标本体可辨，已建立的参照关系不必反复可见，背景出框不构成矛盾。"
             "缺少必要特征、存在多个无法区分的同类物体、仅见反光或无法直接辨认时填假。"
             "target_x 为本体中心横坐标，base_y 为本体与地面接触点纵坐标，均相对全图0至1000，"
             "看不清填0。evidence 写当前可见的区别特征与背景关系。"
+        )
+    elif name == "inspect_endpoint" and context.get("separate_identity"):
+        schema = obj(
+            same_visible=dict(type="boolean"),
+            proximity=enum("near", "distant", "uncertain", "absent"),
+            **{k: v for k, v in schema["properties"].items() if k != "near_same"},
+        )
+        desc = (
+            "只用第一张当前全图判定可见性和远近。附图仅供辨认外观，不代表当前位置。"
+            "分别描述原目标是否可辨及相对远近，不决定到达或运动。same_visible 表示可辨认同一个目标本体，"
+            "即使较远或远近未知也要保留身份。原参照出框不代表目标变化。仅有同类物体或多个候选难以区分时填假。"
+            "proximity 取 near（已在附近）、distant（仍有明显间隔）、uncertain（缺乏尺度）、absent（未见原目标）。"
+            "target_x 为本体中心横坐标，base_y 为接地点纵坐标，均相对于全图 0 至 1000，看不清填 0。"
+            "evidence 写区分实例的可见依据与距离线索。"
         )
     if name == "inspect_view" and "aim_x" in context:
         schema = obj(**schema["properties"], ramp_evidence=TEXT, ramp_path=RAMP)
         desc += " aim_x 是短程通路落点横坐标，左0、中500、右1000。" + RAMP_RULE
     if name == "plan":
         desc += (
+            " 依据当前场景、用户意图与可执行技能解析目的地。参照物用于选中目的地，不单独前往。附近、跟前允许自然停靠，不补造距离、转角或精度要求。用户明确指定的数值和动作保留。"
             " known_places 是本场地有实际通行记录的候选，非当前位置。用户要求回到已知地点时，"
             "对唯一匹配的目标选 revisit 并沿用原名。新目标探索保留寻找意图。"
             " 任务的每个独立地标为一段，同一目标的重访与初次 go 保持相同的唯一名称。不要将‘出发’单列为抵达任务。"
@@ -594,6 +657,13 @@ def decide(name, context, images):
     semantic = name == "observe" and context.get("goal_observation")
     if semantic:
         desc, schema = goal_observation(context)
+        if effort == "high" and context.get("recovery_context"):
+            schema = obj(
+                **schema["properties"],
+                view_preference=enum("scan_left", "scan_right", "local"),
+            )
+            desc += " 结合 recovery_context 中真实执行进度、历史观察和当前图像辨认原实例，区分接近、丢失与越过。仅当本体已丢失且有方向线索时，以 view_preference 提示优先观察的侧向，其他情况填 local。不能切换目标、宣告失败或给出运动命令。"
+
         context = context.copy()
         # Keep raw cloud prose and earlier suggested actions out of the next
         # observation. Landmark appearance and odometry references stay intact.
@@ -709,7 +779,7 @@ def decide(name, context, images):
                     "不用前后左右等随视角变化的描述。target_x 是该目标本体中心横坐标，与通路 aim_x 不同。"
                     "base_y 是目标底部与地面接触点纵坐标，画面顶部0底部1000，看不清填0。"
                     "locked_step 图片为本段最初选定目标的外观参照，locked_identity 永不改变。"
-                    "只有第一张实况中的同一个实体及其固定参照均吻合才填 target_consistent 真。"
+                    "第一张实况可辨认为同一个实体且无明确冲突即可填 target_consistent 真。"
                     "首次无锁定图时按 current.goal 完整限定判断。目标不见时填 false，target_identity 填未见，target_x 填500。"
                     "不能用同类替代品或参照照片证明目标可见。若已锁定但画面只剩相似物，填 ambiguous，停车。"
                     "若已经在目标旁边且保留转身空间，不要求画面居中，报 arrived。"
@@ -901,7 +971,7 @@ def decide(name, context, images):
     response = adapters.request_model(
         dict(
             model=adapters.MODEL,
-            reasoning={"effort": "none"},
+            reasoning={"effort": effort},
             input=[dict(role="user", content=content)],
             tools=[
                 dict(
@@ -913,7 +983,11 @@ def decide(name, context, images):
                 )
             ],
             tool_choice="required",
-            max_output_tokens={"review": 96, "plan": 1600}.get(name, 512),
+            max_output_tokens=8192
+            if effort == "high"
+            else 4096
+            if effort == "low"
+            else {"review": 96, "plan": 1600}.get(name, 512),
             store=False,
         )
     )
@@ -945,6 +1019,11 @@ def decide(name, context, images):
         # forward echoed input or a cloud-supplied action into the executor.
         allowed = schema["properties"]
         args = {k: v for k, v in args.items() if k in allowed}
+        if "entry_side" in allowed:
+            args.setdefault("entry_side", "unknown")
+            args.setdefault("room_evidence", "unknown")
+            if "entry_transition" in allowed:
+                args.setdefault("entry_transition", "unknown")
         if "base_y" in allowed:
             args.setdefault("base_y", 0)
         if "scene" not in args:
@@ -962,6 +1041,12 @@ def decide(name, context, images):
         for key in ("sightings", "past_sightings"):
             if key in schema["properties"]:
                 args.setdefault(key, [])
+        if "view_preference" in schema["properties"] and args.get(
+            "view_preference"
+        ) not in ("scan_left", "scan_right", "local"):
+            args["view_preference"] = "local"
+        if "anchor_state" in schema["properties"]:
+            args.setdefault("anchor_state", "unseen")
         if "target_box" not in schema["properties"]:
             args.pop("target_box", None)
         elif not pixel_box(args.get("target_box"), args.get("target_x")):
@@ -1017,10 +1102,6 @@ class Places:
               distance REAL,corners TEXT,heading REAL,
               confirmed TEXT DEFAULT (datetime('now','localtime')),
               PRIMARY KEY(site,run,first,last));
-            CREATE VIEW IF NOT EXISTS usable_passages AS
-              SELECT p.* FROM passages p WHERE NOT EXISTS (
-                SELECT 1 FROM assessments r WHERE r.site=p.site AND r.run=p.run
-                AND json_extract(r.data,'$.collision')=1);
             CREATE TABLE IF NOT EXISTS passage_frames(
               site TEXT,run TEXT,first INTEGER,last INTEGER,frames TEXT,
               PRIMARY KEY(site,run,first,last));
@@ -1033,10 +1114,37 @@ class Places:
         from spatial import SpatialMap
 
         self.spatial = SpatialMap(self.db)
+        # Migrate the old collision-only view without touching the raw journal.
+        self.db.executescript("""
+            BEGIN;
+            CREATE VIEW IF NOT EXISTS navigation_exclusions AS
+              SELECT site,run FROM demos
+              UNION SELECT site,run FROM rejected_visits
+              UNION SELECT site,run FROM assessments WHERE
+                json_extract(data,'$.collision')=1
+                OR json_extract(data,'$.interventions')>0
+                OR json_array_length(data,'$.corrections')>0
+                OR json_extract(data,'$.outcome') IN ('failed','failure','wrong');
+            CREATE INDEX IF NOT EXISTS route_node_pose ON route_frames(site,run,node,x,y) WHERE node IS NOT NULL;
+            DROP VIEW IF EXISTS usable_passages;
+            CREATE VIEW usable_passages AS SELECT p.* FROM passages p
+              WHERE NOT EXISTS (SELECT 1 FROM navigation_exclusions r
+                       WHERE r.site=p.site AND r.run=p.run)
+              AND NOT EXISTS (
+                SELECT 1 FROM route_frames f JOIN route_frames q
+                    ON q.site=f.site AND q.run=f.run AND q.node=f.node
+                WHERE f.id IN (p.first,p.last) AND f.site=p.site AND f.run=p.run
+                  AND f.event='branch' AND ((f.x-q.x)*(f.x-q.x)+(f.y-q.y)*(f.y-q.y))>4
+              );
+            COMMIT;
+        """)
         self.spatial.backfill()
         from site_memory import SiteStore
 
         self.store = SiteStore(self.db)
+        import experience
+
+        experience.install(self.db)
 
     def assessment(self, site, run):
         row = self.db.execute(
@@ -1060,7 +1168,11 @@ class Places:
                 (site, run, json.dumps(data, ensure_ascii=False)),
             )
 
-    def append_events(self, site, run, events):
+            import experience
+
+            experience.refresh(self.db, site, data, events)
+
+    def append_events(self, site, run, events, *, images=()):
         events = list(events)
         with self.db:
             for event in events:
@@ -1072,6 +1184,10 @@ class Places:
                     for e in events
                 ),
             )
+            if images:
+                self.db.executemany(
+                    "INSERT OR IGNORE INTO run_rgb VALUES(?,?,?,?)", images
+                )
 
     def note_late_stop(self, site, run, stamp):
         # Keep finish last for history and recovery. Retain the fault as observed.
@@ -1161,10 +1277,14 @@ class Places:
 
     def add_frame(self, site, run, pose, event, node, jpeg):
         with self.db:
-            return self.db.execute(
+            key = self.db.execute(
                 "INSERT INTO route_frames(site,run,x,y,yaw,event,node,jpeg) VALUES(?,?,?,?,?,?,?,?)",
                 (site, run, pose.x, pose.y, pose.yaw, event, node, jpeg),
             ).lastrowid
+        callback = getattr(self, "on_scan_frame", None)
+        if callback:
+            callback(site, run)
+        return key
 
     def routes(self, site):
         return [
@@ -1428,11 +1548,17 @@ class Places:
             self.db.execute("SELECT a,b FROM blocked WHERE site=?", (site,))
         ) | set(excluded)
         measured = {(e["a"], e["b"]): e for e in self.edges(site)}
+        from experience import route_priors, edge_factor
+
+        priors = route_priors(self.db, site)
         links = set(map(tuple, self.view(site)["links"]))
         for a, b in links - blocked:
             edge = measured.get((a, b))
             cost = edge["distance"] + 0.35 * len(edge["corners"]) if edge else 1.0
-            graph.setdefault(a, []).append((b, 0, int(not edge), cost))
+            weighted = (
+                cost * edge_factor(priors, (a, b), edge["distance"]) if edge else cost
+            )
+            graph.setdefault(a, []).append((b, 0, int(not edge), weighted))
             if (b, a) not in links | blocked:
                 graph.setdefault(b, []).append((a, 1, 1, cost))
         # Positive costs imply a simple shortest path. A tier outweighs every
@@ -1464,6 +1590,8 @@ class Places:
                 "rejected_visits",
                 "object_visits",
                 "site_experience",
+                "recovery_examples",
+                "route_examples",
                 "demos",
                 "demo_models",
                 "demo_arrival",
@@ -1487,6 +1615,9 @@ class Places:
                 "site_revisions",
             ):
                 self.db.execute(f"DELETE FROM {table} WHERE site=?", (site,))
+        callback = getattr(self, "on_scan_clear", None)
+        if callback:
+            callback(site)
 
     def close(self):
         self.db.close()
@@ -1500,7 +1631,7 @@ def target_key(text):
         landmark_goal(text),
     )
     text = re.sub(r"^(?:[左右正]前方|前方)的?", "", text)
-    return re.sub(r"(?:附近|旁边|跟前|停下|。)+$", "", text)
+    return intent.destination(text)
 
 
 def ordered_destinations(text, steps, known_places=()):
@@ -1605,7 +1736,7 @@ class Journey:
             step = self.steps[i]
             if step["kind"] == "go":
                 break
-            if step["kind"] == "revisit":
+            if step["kind"] == "revisit" and not intent.recent_target(step["goal"]):
                 node = unique_target(step["goal"], self.visits or self.saved.items())
                 if node:
                     self.bindings.setdefault(i, (step["goal"], node))
@@ -1623,6 +1754,10 @@ class Journey:
             return self.start
         if self.current["kind"] == "revisit":
             goal = self.current["goal"]
+            # A cross-task reference is resolved by SiteStore against prior
+            # verified visits. Do not steal a same-name node from this trip.
+            if intent.recent_target(goal):
+                return self.saved.get(goal)
             bound = self.bindings.get(self.index)
             if bound and bound[0] == goal:
                 return bound[1]

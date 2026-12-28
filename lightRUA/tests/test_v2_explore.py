@@ -25,6 +25,12 @@ class BranchTests(unittest.TestCase):
         self.assertIsNone(book.fallback([], Pose(2, 0, 0)))
 
     def test_confirmed_dead_end_goes_back_to_branch_and_stays_on_task(self):
+        self.run_fork(False)
+
+    def test_temporary_fork_can_be_previous_station_without_advancing_goal(self):
+        self.run_fork(True)
+
+    def run_fork(self, at_previous):
         from exploration import BranchBook
 
         c = Live(":memory:")
@@ -36,6 +42,8 @@ class BranchTests(unittest.TestCase):
         b = c.db.save(c.site, "路口", photo, a)
         r.here = b
         r.j = Journey([dict(kind="go", goal="寻找会议室")], a)
+        if at_previous:
+            r.j.previous_place = b
         r.executive.enter(0, r.j.current)
         t = r.trail
         for x, node in [(0, a), (2, b), (3, None), (4, None)]:

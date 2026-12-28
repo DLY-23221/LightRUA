@@ -49,10 +49,10 @@ class Routing(unittest.TestCase):
             plan, obs, recall, review = [c.args[0] for c in api.call_args_list]
             self.assertEqual(plan["model"], adapters.MODEL)
             self.assertEqual(recall["model"], adapters.MODEL)
-            self.assertEqual(obs["model"], "qwen3.8-flash")
+            self.assertEqual(obs["model"], "qwen4-max")
             self.assertEqual(review["model"], obs["model"])
             self.assertEqual(obs["reasoning"], dict(effort="none"))
-            self.assertEqual(plan["reasoning"], dict(effort="none"))
+            self.assertEqual(plan["reasoning"], dict(effort="low"))
             self.assertLess(review["max_output_tokens"], obs["max_output_tokens"])
 
     def test_reuse_client(self):
@@ -68,13 +68,13 @@ class Routing(unittest.TestCase):
             self.assertEqual(pool.call_count, 1)
             self.assertEqual(pool.return_value.post.call_count, 2)
             for call in pool.return_value.post.call_args_list:
-                self.assertEqual(call.kwargs["json"]["model"], "qwen3.8-flash")
+                self.assertEqual(call.kwargs["json"]["model"], "qwen4-max")
                 self.assertEqual(call.kwargs["json"]["reasoning"], {"effort": "none"})
             self.assertLess(pool.return_value.post.call_args.kwargs["timeout"].read, 60)
             adapters.close_clients()
             pool.return_value.close.assert_called_once()
 
-    def test_unavailable_flash_never_falls_back(self):
+    def test_unavailable_max_never_falls_back(self):
         with live_fixture() as c:
             r = live.Run(c)
             exc = httpx.HTTPStatusError(
@@ -86,8 +86,8 @@ class Routing(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
                     r.ask("observe", dict(current=go), [photo])
                 self.assertEqual(api.call_count, 1)
-                self.assertEqual(api.call_args.args[0]["model"], "qwen3.8-flash")
-                self.assertEqual(c.calls, 1)
+                self.assertEqual(api.call_args.args[0]["model"], "qwen4-max")
+                self.assertEqual(r.telemetry.calls, 1)
 
 
 @contextmanager
@@ -134,7 +134,7 @@ class Session(unittest.TestCase):
             patch.object(r, "wait_authorization"),
             patch.object(r, "brake") as brake,
         ):
-            emit.side_effect = lambda *_: setattr(r, "sent", True)
+            emit.side_effect = lambda *_, path=None: setattr(r, "sent", True)
             r.segment(task, "Walk to plant.")
             self.assertEqual(op.call_count, 1)
             nav.close.assert_called_once()
@@ -148,7 +148,7 @@ class Session(unittest.TestCase):
             self.assertEqual(
                 count, 24
             )  # first frame verifies the view, two more warm the session
-            self.assertEqual(c.predictions, 27)
+            self.assertEqual(r.telemetry.predictions, 27)
             cloud.assert_not_called()
 
     def test_tracking_keeps_history_beyond_eight_seconds(self):
@@ -159,7 +159,8 @@ class Session(unittest.TestCase):
             elapsed, count, r = self.simulate(c, "tracking", duration=100)
             self.assertGreater(elapsed, 8)
             self.assertLessEqual(elapsed, 24.25)
-            self.assertIs(c.first, r.person)
+            self.assertEqual(c.first, r.person)
+            self.assertIsNot(c.first, r.person)
 
     def test_short_walk_still_bounded(self):
         with live_fixture() as c, patch("live.decide") as cloud:
@@ -184,7 +185,7 @@ class Session(unittest.TestCase):
             self.assertEqual(r.stops, 1)
             self.assertFalse(r.j.done)
             self.assertEqual(count, 96)
-            self.assertEqual(c.calls, 0)
+            self.assertEqual(r.telemetry.calls, 0)
             cloud.assert_not_called()
 
     def test_cancel_during_long_episode_revokes_next_command(self):
@@ -256,7 +257,7 @@ class Session(unittest.TestCase):
                 c, task="tracking", duration=50, frame_hook=wait_for_response
             )
             self.assertLess(elapsed, 16)
-            self.assertEqual(c.calls, 1)
+            self.assertEqual(r.telemetry.calls, 1)
             self.assertEqual(r.j.index, 0)
 
 
@@ -309,9 +310,10 @@ class SlowInference(unittest.TestCase):
         now = 100
         clock.monotonic.side_effect = lambda: now
         c.authorized = True
+        c.owner = "tab"
         c.motor = MagicMock()
         self.motor = c.motor
-        r = live.Run(c)
+        self.r = c.worker = r = live.Run(c)
         r.j = planner.Journey([go], 1)
         r.person = dict(image=photo, goal="红衣人") if task == "tracking" else None
         it = iter(delays)
@@ -346,6 +348,15 @@ class SlowInference(unittest.TestCase):
                 c.command("stop", "tab")
                 r.check()
 
+        def execute():
+            r.segment(task, "Go")
+            # This fixture replaces the mission loop, including its final
+            # observations. An unfinished Journey would be resumable by design.
+            if stop_at and nav.step.call_count == stop_at:
+                r.j.confirm(2, now)
+                r.j.confirm(2, now + 0.1)
+            return "模拟结束"
+
         with (
             patch("live.checked_velocity", side_effect=check_speed),
             patch("live.time", clock),
@@ -355,9 +366,7 @@ class SlowInference(unittest.TestCase):
             patch.object(r, "await_stop", side_effect=settle),
             patch.object(c.feedback, "sending"),
         ):
-            with patch.object(
-                r, "execute", side_effect=lambda: r.segment(task, "Go") or "模拟结束"
-            ):
+            with patch.object(r, "execute", side_effect=execute):
                 r.run()
             self.assertEqual(op.call_count, 1)
             self.assertEqual(auth.call_count, 1)
@@ -367,7 +376,7 @@ class SlowInference(unittest.TestCase):
         with live_fixture() as c:
             self.replay(c, "vlnce", [0.1, 0.1, 0.1, 0.78, 0.1, 0.1], stop_at=6)
             self.assertFalse(c.paused)
-            self.assertEqual(c.predictions, 6)
+            self.assertEqual(self.r.telemetry.predictions, 6)
             self.assertEqual(
                 [call.args[0][0] for call in self.motor.send.call_args_list],
                 [0.03, 0, 0.05, 0],
@@ -407,5 +416,5 @@ class SlowInference(unittest.TestCase):
                 [call.args[0][0] for call in self.motor.send.call_args_list],
                 [0.03, 0, 0.05, 0],
             )
-            self.assertEqual(c.skipped, 1)
+            self.assertEqual(self.r.telemetry.skipped, 1)
             self.assertFalse(c.paused)

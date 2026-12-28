@@ -11,6 +11,33 @@ export function parse(buffer, transform={}) {
   return geo;
 }
 
+// The immutable scan uses packed binary XYZ float32 and RGB bytes. Avoid
+// PLYLoader's per-point JS objects and compute colours once in linear space.
+export function parseSurvey(buffer,count) {
+  const header=new TextDecoder().decode(new Uint8Array(buffer,0,Math.min(512,buffer.byteLength)));
+  const end=header.indexOf("end_header\n")+11;
+  if(end<11||!header.includes("element vertex "+count+"\n")||buffer.byteLength!==end+count*15)
+    throw Error("完整点云数据不匹配");
+  const positions=new Float32Array(count*3),colors=new Uint16Array(count*3);
+  const lookup=Uint16Array.from({length:256},(_,i)=>Math.round(T.ColorManagement.colorSpaceToWorking(new T.Color(i/255,0,0),T.SRGBColorSpace).r*65535));
+  const view=new DataView(buffer);
+  for(let i=0,k=end;i<count;i++,k+=15){
+    const j=i*3;
+    positions[j]=view.getFloat32(k,true);
+    positions[j+1]=view.getFloat32(k+4,true);
+    positions[j+2]=view.getFloat32(k+8,true);
+    colors[j]=lookup[view.getUint8(k+12)];
+    colors[j+1]=lookup[view.getUint8(k+13)];
+    colors[j+2]=lookup[view.getUint8(k+14)];
+  }
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute("position",new T.BufferAttribute(positions,3));
+  geometry.setAttribute("color",new T.BufferAttribute(colors,3,true));
+  geometry.userData.survey=true;
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
 export function createViewer(host) {
   const renderer=new T.WebGLRenderer({antialias:true,alpha:false});
   renderer.setPixelRatio(Math.min(2,window.devicePixelRatio));
@@ -23,7 +50,13 @@ export function createViewer(host) {
   controls.maxPolarAngle=Math.PI*.54;
   controls.minZoom=.1;
   controls.maxZoom=28;
-  const render=()=>renderer.render(scene,camera);
+  function render(){
+    if(!host.clientWidth)return;
+    if(cloud?.geometry.userData.survey){
+      cloudMaterial.size=Math.max(1.65,Math.min(10,host.clientHeight*camera.zoom/(camera.top-camera.bottom)*.05));
+    }else cloudMaterial.size=3.6;
+    renderer.render(scene,camera);
+  }
   controls.addEventListener("change",render);
   const cloudMaterial=new T.PointsMaterial({vertexColors:true,size:3.6,sizeAttenuation:false});
   const grid=new T.GridHelper(60,60,0x43616c,0x27414b);
@@ -34,6 +67,27 @@ export function createViewer(host) {
   const routes=new T.Group();
   scene.add(grid,routes);
   let span=8,center=new T.Vector3(),cloud;
+  let patch, survey=false;
+  function observations(rows){
+    if(patch){
+      scene.remove(patch);
+      patch.geometry.dispose();
+      patch.material.dispose();
+      patch=null;
+    }
+    if(rows.length){
+      const points=new T.BufferGeometry(),pos=[],rgb=[];
+      for(const [x,y,z,r,g,b] of rows){
+        pos.push(x,y,z);
+        rgb.push(...new T.Color(r/255,g/255,b/255).convertSRGBToLinear().toArray());
+      }
+      points.setAttribute("position",new T.Float32BufferAttribute(pos,3));
+      points.setAttribute("color",new T.Float32BufferAttribute(rgb,3));
+      patch=new T.Points(points,new T.PointsMaterial({vertexColors:true,size:2.5,sizeAttenuation:false}));
+      scene.add(patch);
+    }
+    render();
+  }
   function resize(){
     const w=host.clientWidth,h=host.clientHeight;
     if(!w||!h)return;
@@ -45,7 +99,7 @@ export function createViewer(host) {
   }
   function fit(){
     controls.target.copy(center);
-    camera.position.copy(center).add(new T.Vector3(-3,-10,7).normalize().multiplyScalar(Math.max(24,span)));
+    camera.position.copy(center).add((survey?new T.Vector3(-1.7,-10,15):new T.Vector3(-3,-10,7)).normalize().multiplyScalar(Math.max(24,span)));
     camera.zoom=1;
     controls.update();
     resize();
@@ -69,7 +123,8 @@ export function createViewer(host) {
     if(!data){render();return;}
     const {l,r,b,t}=bounds;
     center.set((l+r)/2,(b+t)/2,.25);
-    span=Math.max(4,Math.max((r-l)*.62,(t-b)*.83)+1.7);
+    survey=!!data.scan;
+    span=survey?Math.max(r-l,t-b)*1.03:Math.max(4,Math.max((r-l)*.62,(t-b)*.83)+1.7);
     grid.position.set(Math.round(center.x),Math.round(center.y),-.55);
     function path(points,color,z,dash=false){
       if(points.length<2)return;
@@ -98,7 +153,7 @@ export function createViewer(host) {
     });
     if(data.robot){
       const [x,y,a]=data.robot;
-      const head=new T.Mesh(new T.ConeGeometry(.15,.48,8),new T.MeshBasicMaterial({color:0x55deff}));
+      const head=new T.Mesh(new T.ConeGeometry(.15,.48,8),new T.MeshBasicMaterial({color:0x00deff,depthTest:false,transparent:true}));
       head.position.set(x,y,.1);
       head.rotation.z=a-Math.PI/2;
       routes.add(head);
@@ -106,5 +161,5 @@ export function createViewer(host) {
     if(reset)fit();
     else render();
   }
-  return {update,fit};
+  return {update,fit,observations};
 }

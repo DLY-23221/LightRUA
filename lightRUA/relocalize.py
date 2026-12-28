@@ -23,15 +23,15 @@ def extractor():
     return _local.sift
 
 
-def query_features(jpeg):
+def query_features(jpeg, width=384):
     import pycolmap as p
 
-    image = Image.open(BytesIO(jpeg)).convert("L").resize((384, 216))
+    image = Image.open(BytesIO(jpeg)).convert("L").resize((width, width * 9 // 16))
     keys, d = extractor().extract(p.Bitmap.from_array(np.asarray(image)))
-    keep = [i for i, k in enumerate(keys) if k.x < 280]
-    return np.array([[keys[i].x, keys[i].y] for i in keep]), d.data[keep].astype(
-        np.float32
-    )
+    keep = [i for i, k in enumerate(keys) if k.x < 280 * width / 384]
+    return np.array([[keys[i].x, keys[i].y] for i in keep]).reshape(-1, 2) * (
+        384 / width
+    ), d.data[keep].astype(np.float32)
 
 
 @lru_cache(maxsize=3)

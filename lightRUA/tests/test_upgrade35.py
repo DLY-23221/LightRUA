@@ -244,20 +244,22 @@ class Navigation(unittest.TestCase):
         ]:
             self.assertIsNone(boundary.visible_start(ctx, dict(d, **change)))
 
-    def test_stationary_pivot_retry_is_bounded(self):
-        from navigation import defer_pivot
+    def test_departure_decouples_turn_from_drift(self):
+        from navigation import departure_twist, departure_overlap
 
-        self.assertTrue(defer_pivot([0.007, -0.0056, 0.9415], 0.61, 0.65, 0))
-        self.assertFalse(defer_pivot([0.007, -0.0056, 0.9415], 0.61, 0.65, 2))
-        self.assertFalse(defer_pivot([0.007, -0.0056, 0.9415], -0.61, 0.65, 0))
-        self.assertFalse(defer_pivot([0.43, 0.08, 0.4], 0.2, 0.65, 0))
+        pivot = departure_twist([0.007, -0.0056, 0.9415])
+        self.assertEqual(pivot, [0.0, 0.0, 0.9415])
+        self.assertFalse(departure_overlap(0.61, pivot, 0.65))
+        arc = [0.43, 0.08, 0.4]
+        self.assertEqual(departure_twist(arc), arc)
+        self.assertTrue(departure_overlap(0.2, arc, 0.65))
 
     def test_clock_ends_without_hardware(self):
         import threading
         from server import FeedbackClock
 
         event = threading.Event()
-        c = Mock(active=True, driving=True)
+        c = Mock(active=True, driving=True, lock=threading.RLock())
         c.tick.side_effect = event.set
         clock = FeedbackClock(c)
         clock.start()
@@ -294,7 +296,7 @@ class Pipeline(unittest.TestCase):
         ):
             obs = r.observe(None)[0]
         self.assertEqual(obs["action"], "navigate")
-        self.assertEqual(c.cloud["local_checks"], 1)
+        self.assertEqual(r.telemetry.cloud["local_checks"], 1)
 
     def test_native_single_episode_and_stop(self):
         import time
@@ -321,7 +323,7 @@ class Pipeline(unittest.TestCase):
             patch.object(r, "wait_authorization"),
             patch.object(c.engines, "open", return_value=nav) as op,
             patch.object(
-                r, "emit", side_effect=lambda *_: setattr(r, "sent", True)
+                r, "emit", side_effect=lambda *_, path=None: setattr(r, "sent", True)
             ) as emit,
             patch.object(r, "observe", side_effect=InterruptedError),
             patch.object(r, "ask", side_effect=AssertionError("cloud")),

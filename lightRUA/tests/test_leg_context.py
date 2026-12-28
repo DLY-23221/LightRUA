@@ -87,7 +87,7 @@ class SessionTests(unittest.TestCase):
 
         nav.step.side_effect = step
 
-        def emit(*args):
+        def emit(*args, path=None):
             r.sent = True
             r.route_hit = True
 

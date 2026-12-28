@@ -128,7 +128,7 @@ class Park(unittest.TestCase):
         r.growth_origin = Pose(0, 0, 0)
         r.park_goal("visual_growth")
         self.assertTrue(r.scale_review("到展台附近", f.pose))
-        self.assertFalse(r.scale_review("到展台旁边的椅子跟前", f.pose))
+        self.assertTrue(r.scale_review("到展台旁边的椅子跟前", f.pose))
         self.assertFalse(r.scale_review("到展台附近 2 米处", f.pose))
         self.assertFalse(r.scale_review("经过展台附近", f.pose))
         self.assertFalse(r.scale_review("紧贴展台", f.pose))

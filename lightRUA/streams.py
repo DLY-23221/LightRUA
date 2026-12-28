@@ -12,6 +12,7 @@ from collections import deque
 from pathlib import Path
 
 from navtrace import decode
+from near_field import Monitor
 from PIL import Image
 from websockets.protocol import State
 from websockets.sync.client import connect
@@ -38,6 +39,7 @@ class Camera:
         self.lock = threading.RLock()
         self.proc = None
         self.frames = deque(maxlen=12)
+        self.proximity = None
         self.error = ""
 
     def put(self, stamp, jpeg, *, source=None):
@@ -58,6 +60,8 @@ class Camera:
             if self.frames and self.frames[-1][0] >= stamp:
                 raise ValueError("相机时间异常")
             self.frames.append((stamp, jpeg))
+            if self.proximity:
+                self.proximity.submit(stamp, jpeg)
 
     def latest(self):
         with self.lock:
@@ -76,6 +80,10 @@ class Camera:
                 stdout=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
             )
+            if self.proximity:
+                self.proximity.close()
+            self.proximity = Monitor()
+            self.proximity.start()
             threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
 
     def read(self, p):
@@ -93,14 +101,22 @@ class Camera:
         finally:
             p.stdout.close()
             with self.lock:
-                if self.proc is p:
+                current = self.proc is p
+                if current:
                     self.error = "相机中断，请检查 " + INTERFACE + " 与机器狗连接"
                     self.frames.clear()
-                    terminate(p)
                     self.proc = None
+                    if self.proximity:
+                        self.proximity.close()
+            # Retire readings before waiting on the SDK. An old reader must
+            # never close a newly attached camera or its depth monitor.
+            if current:
+                terminate(p)
 
     def close(self):
         with self.lock:
+            if self.proximity:
+                self.proximity.close()
             p, self.proc = self.proc, None
             self.frames.clear()
             self.error = ""
@@ -234,6 +250,16 @@ class Navigator:
         )
 
 
+def stop_evidence(prediction):
+    """Preserve raw decoder output, including missing predictions at local boundaries."""
+    pred = prediction or {}
+    return dict(
+        model_stop=pred.get("model_stop"),
+        stop_intent=pred.get("apos_state"),
+        effective_stop=pred.get("stop", False),
+    )
+
+
 class Engines:
     """Switch only our own child. Never terminate an external server."""
 
@@ -248,6 +274,14 @@ class Engines:
             self.proc = self.task = None
 
     def open(self, task, valid):
+        def connect_current(proc):
+            # Login and reset can outlive the worker that requested them.
+            nav = Navigator(task)
+            if not valid() or self.proc is not proc:
+                nav.close()
+                raise RuntimeError("已取消")
+            return nav
+
         with self.lock:
             if not valid():
                 raise RuntimeError("已取消")
@@ -257,9 +291,10 @@ class Engines:
                 self.close()
             if not self.proc:
                 try:
-                    return Navigator(task)
+                    return connect_current(None)
                 except ConnectionRefusedError:
-                    pass
+                    if not valid():
+                        raise RuntimeError("已取消") from None
                 self.proc = subprocess.Popen(
                     [
                         ROOT / ".venv/bin/python",
@@ -274,12 +309,12 @@ class Engines:
                 self.task = task
             proc = self.proc
         for _ in range(300):
-            if not valid():
+            if not valid() or self.proc is not proc:
                 raise RuntimeError("已取消")
             if proc.poll() is not None:
                 raise RuntimeError("LightNav 启动失败，请检查显存与日志")
             try:
-                return Navigator(task)
+                return connect_current(proc)
             except ConnectionRefusedError:
                 time.sleep(1)
         raise RuntimeError("LightNav 启动超过 5 分钟")

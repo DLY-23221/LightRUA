@@ -7,6 +7,8 @@ from streams import HERE, INTERFACE, SDK
 
 
 class Motor:
+    requires_front = True
+
     def __init__(self):
         self.proc = subprocess.Popen(
             [SDK, "-B", HERE / "motor_bridge.py", INTERFACE],

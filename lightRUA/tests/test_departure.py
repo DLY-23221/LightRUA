@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import adapters
+from near_field import Reading
 from live import Live, Run
 from planner import Journey, decide
 from trail import Pose
@@ -128,9 +129,8 @@ class StationExit(unittest.TestCase):
         )
         self.assertIn(("turn", -19), self.log)
 
-    def test_centered_near_object_requires_new_view_before_translation(self):
-        self.assertEqual(self.simulate(center=True)[-3:], ["turn", "look", "move"])
-        self.assertIn(("turn", -19), self.log)
+    def test_centered_target_can_share_previous_bearing_without_forced_scan(self):
+        self.assertEqual(self.simulate(center=True), ["look", "look", "look", "move"])
 
     def test_exit_assessment_in_existing_observe(self):
         with patch("adapters.request_model", side_effect=TimeoutError) as request:
@@ -148,7 +148,7 @@ class StationExit(unittest.TestCase):
         tool = request.call_args.args[0]["tools"][0]
         self.assertIn("exit_path", tool["parameters"]["required"])
 
-    def test_old_pot_bearing_blocks_real_first_twist_and_feedback_update(self):
+    def test_live_left_flank_blocks_first_twist_and_feedback_update(self):
         r, c = self.r, self.c
         ex = r.executive
         ex.enter(0, self.steps[0])
@@ -164,15 +164,18 @@ class StationExit(unittest.TestCase):
         c.last_beat = time.monotonic()
         speed = [0.4332, 0.0862, 0.4025]
         with (
+            patch.object(r, "front_reading", return_value=Reading(
+                "slow", "left", (0.06, 0.08) + (0.5,)*11, stamp=row["t"]
+            )),
             patch.object(c.feedback, "sending"),
             patch.object(c.feedback, "stopped_command"),
         ):
-            self.assertTrue(r.reject_departure(speed))
-            self.assertTrue(
-                r.reject_departure([0.43, -0.02, -0.10])
+            self.assertIsNone(r.departure_command(speed))
+            self.assertIsNone(
+                r.departure_command([0.43, -0.02, -0.10])
             )  # blocked until a fresh assessment
             r.exit_conflict = False
-            self.assertFalse(r.reject_departure([0.43, -0.02, -0.10]))
+            self.assertIsNotNone(r.departure_command([0.43, -0.02, -0.10]))
             course = MagicMock()
             course.command.return_value = speed
             r.arm_plan(course, {}, row["t"], dict(t=row["t"] - 0.05), None, row["t"])
@@ -185,9 +188,9 @@ class StationExit(unittest.TestCase):
             )
             row["x"] += 0.6
             r.exit_conflict = False
-            self.assertFalse(r.reject_departure(speed))
+            self.assertIsNotNone(r.departure_command(speed))
 
-    def test_869924c9_first_command_never_leaves_controller(self):
+    def test_869924c9_first_command_with_near_flank_never_leaves_controller(self):
         r, c = self.r, self.c
         ex = r.executive
         ex.enter(0, self.steps[0])
@@ -220,6 +223,9 @@ class StationExit(unittest.TestCase):
         nav.step.side_effect = [pred] * 3 + [dict(stop=True, speed=[0, 0, 0])]
         with (
             patch.object(r, "frame", side_effect=lambda: (time.monotonic(), self.pic)),
+            patch.object(r, "front_reading", return_value=Reading(
+                "slow", "left", (0.06, 0.08) + (0.5,)*11, stamp=time.monotonic()
+            )),
             patch.object(r, "wait_authorization"),
             patch.object(c.engines, "open", return_value=nav),
             patch.object(r, "emit") as emit,
@@ -234,7 +240,7 @@ class StationExit(unittest.TestCase):
         self.assertIsNone(r.plan)
         self.assertTrue(
             any(
-                e["kind"] == "departure_conflict"
+                e["kind"] == "departure_flank"
                 for e in c.db.events(r.site, r.trail.id)
             )
         )

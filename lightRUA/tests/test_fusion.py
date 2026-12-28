@@ -115,6 +115,6 @@ class FusionTests(unittest.TestCase):
         ):
             r.observe(goal)
             self.assertEqual(ask.call_args.args[1]["route"]["fusion"], result)
-            self.assertEqual(c.hint["fusion"], result)
+            self.assertEqual(r.telemetry.guidance["fusion"], result)
             self.assertFalse(r.j.done)
             self.assertIsNone(c.motor)

@@ -87,8 +87,8 @@ class TestCourse(unittest.TestCase):
         self.assertEqual(
             [a.args[0] for a in emit.call_args_list], [turn["speed"], arc["speed"]]
         )
-        self.assertNotIn("straight", c.local)
-        self.assertIn("left of the white door", c.local)
+        self.assertNotIn("straight", r.telemetry.local)
+        self.assertIn("left of the white door", r.telemetry.local)
         self.assertEqual(r.stops, 1)
 
     def test_forward_prefix_bends_gradually_on_the_approach(self):

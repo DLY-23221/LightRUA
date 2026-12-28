@@ -1,13 +1,18 @@
 "use strict";
-(() => {
+const field = (() => {
+  const {states, describeView, planNames} = records;
+  let selectedRoute = "";
+  let pendingAction = false;
+  const monitoring = () => Boolean(monitor || pendingAction || (state?.active && !state.readonly));
+
   let state,
-    graph = "",
     reading = false,
     fetching = false,
     serial = 0,
     monitor,
     pulse = 0,
     frameAt = 0,
+    frameStamp = 0,
     currentURL,
     confirmedVersion;
   const showing = () => !$("#live").hidden;
@@ -82,7 +87,7 @@
       ? o.hz + " Hz · " + o.age_ms + " ms · 模式 " + o.mode
       : o.connected
         ? "等待有效反馈"
-        : "未连接";
+        : "里程未连接";
     $("#odoV").textContent = o.fresh ? o.speed.toFixed(3) : "—";
     $("#odoX").textContent = o.id ? o.forward.toFixed(2) : "—";
     $("#odoY").textContent = o.id ? o.side.toFixed(2) : "—";
@@ -126,459 +131,79 @@
     send(
       ["armed", "moving"].includes(state.odom.phase) ? "end_record" : "record",
     );
-  let lastRoute,
-    frames = [],
-    photoURL,
-    photoRequest = 0;
-  const slider = $("#routeSlider");
-  let reviewing = false;
-  const analyze = $("#reviewStart"), conflict = $("#reviewConflict");
-  function renderReview() {
-    const start = frames[0], i = +slider.value, f = frames[i];
-    const report = start?.review;
-    const row = report?.frames[f?.id];
-    const layer = $("#routePoints");
-    layer.replaceChildren();
-    $("#reviewBox").hidden = state.active || !f || frames.length < 3 || !start?.run;
-    if ($("#reviewBox").hidden) return;
-    analyze.disabled = reviewing || state.readonly || i < 1 || i >= frames.length - 1 || i >= 40;
-    analyze.textContent = reviewing ? "本机分析中…" : "以帧 " + f.id + " 为去程终点分析";
-    conflict.hidden = !report?.lotis.behind_frames;
-    $("#reviewStats").textContent = report
-      ? "去程截至帧 " + report.through + " · 返程 " + report.lotis.queries +
-        " 帧中有 " + report.lotis.visible_frames + " 帧预测出可见路标，" +
-        report.lotis.behind_frames + " 帧与里程方向冲突。"
-      : "把滑块拖到掉头前最后一帧，点击分析。最多 40 帧去程参照，需保留返程画面。";
-    $("#reviewFrame").textContent = !row ? (report ? "正在查看去程参照。" : "") :
-      "DINOv2 匹配帧 " + row.dino[0] + "（相距约 " + row.dino[1] + " m） · " +
-      (row.points.length ? "LoTIS 预测可见帧 " + row.points.map(p =>
-        p.id + (p.behind ? "（方向冲突）" : "")).join("、") : "LoTIS 未检出可见路标");
-    if (!row || !$("#showPoints").checked) return;
-    for (const point of row.points) {
-      const tag = document.createElement("span");
-      tag.className = point.behind ? "conflict" : "";
-      tag.textContent = point.id;
-      tag.title = "帧 " + point.id + " · 可见性得分 " + point.score.toFixed(2);
-      tag.style.left = point.x * 100 + "%";
-      tag.style.top = point.y * 100 + "%";
-      layer.append(tag);
+  function showSupervisor(h) {
+    const box = $("#harnessStatus");
+    box.hidden = !h;
+    if (!h) return;
+    const lines = ["稠密地图 · " + (states[h.alignment || h.layer] || "等待定位")];
+    const risk = {open:"未触发", slow:"减速", stop:"近场受阻", stale:"画面过期", unavailable:"等待数据", model_error:"模型未加载", invalid:"输入异常"};
+    if (h.front) lines.push("前视近场 · " + (risk[h.front] || "数据异常"));
+    if (h.recovery) lines.push("最近恢复 · " + h.recovery);
+    if (Number.isFinite(h.distance)) lines.push("目标估距约 " + h.distance.toFixed(1) + " m");
+    else if (h.range_evidence) {
+      const why = {no_pixel:"目标像素缺失", short_track:"连续观测不足", weak_parallax:"视差不足", weak_expansion:"尺度变化不足", inconsistent_scale:"尺度变化不一致", conflict:"位置证据冲突"};
+      lines.push("暂缺距离 · " + (why[h.range_evidence] || "等待观测"));
     }
-  }
-  $("#showPoints").onchange = renderReview;
-  conflict.onclick = () => {
-    const report = frames[0]?.review;
-    for (let n = 1; n <= frames.length; n++) {
-      const i = (+slider.value + n) % frames.length;
-      if (report?.frames[frames[i].id]?.points.some(p => p.behind)) {
-        slider.value = i;
-        showMark();
-        return;
-      }
-    }
-  };
-  analyze.onclick = async () => {
-    if (reviewing || state.active || !frames.length) return;
-    const start = frames[0], through = frames[+slider.value].id;
-    reviewing = true;
-    const note = $("#reviewNote");
-    note.textContent = "正在用 CPU 分析旧画面，无需连接机器狗。";
-    renderReview();
-    try {
-      const report = await api("route-review", {run: start.run, through});
-      if (frames[0] !== start || state.active) return;
-      start.review = report;
-      slider.value = frames.findIndex(f => f.id === through) + 1;
-      note.textContent = "分析完成。蓝色数字为预测路标，橙色表示里程推算在机身后方。仅供回放。";
-      showMark();
-    } catch (err) {
-      if (frames[0] === start) note.textContent = err.message;
-    } finally {
-      reviewing = false;
-      renderReview();
-    }
-  };
-  async function showMark() {
-    const f = frames[+slider.value];
-    if (!f) return;
-    renderReview();
-    const id = ++photoRequest;
-    const g = $("#routeMap").getContext("2d");
-    g.clearRect(0, 0, 620, 340);
-    const xs = frames.map((p) => p.x),
-      ys = frames.map((p) => p.y);
-    const x0 = Math.min(...xs),
-      x1 = Math.max(...xs),
-      y0 = Math.min(...ys),
-      y1 = Math.max(...ys);
-    const scale = Math.min(
-      540 / Math.max(0.5, x1 - x0),
-      260 / Math.max(0.5, y1 - y0),
-    );
-    const xy = (p) => [
-      310 + scale * (p.x - (x0 + x1) / 2),
-      170 - scale * (p.y - (y0 + y1) / 2),
-    ];
-    g.lineWidth = 5;
-    g.lineCap = "round";
-    frames.forEach((p, i) => {
-      g.fillStyle = g.strokeStyle = p.event === "back" ? "#425bc5" : "#008274";
-      if (i) {
-        g.beginPath();
-        g.moveTo(...xy(frames[i - 1]));
-        g.lineTo(...xy(p));
-        g.stroke();
-      }
-      g.beginPath();
-      g.arc(...xy(p), p.node ? 10 : 5, 0, Math.PI * 2);
-      g.fill();
-    });
-    g.save();
-    g.translate(...xy(f));
-    g.rotate((-f.yaw * Math.PI) / 180);
-    g.beginPath();
-    g.moveTo(22, 0);
-    g.lineTo(-14, -14);
-    g.lineTo(-8, 0);
-    g.lineTo(-14, 14);
-    g.closePath();
-    g.strokeStyle = "white";
-    g.stroke();
-    g.fillStyle = "#dd6808";
-    g.fill();
-    g.restore();
-    const label = {
-      start: "起点",
-      place: "到达",
-      corner: "转前",
-      turn: "转后",
-      back: "回程或重访",
-      sample: "沿途",
-    };
-    $("#routeDetail").textContent = [
-      +slider.value + 1 + " / " + frames.length + " · 帧 " + f.id,
-      f.created,
-      label[f.event],
-      f.node ? "地点 " + f.node : "",
-      "朝向 " + f.yaw + "°",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const img = $("#routePhoto");
-    img.removeAttribute("src");
-    if (photoURL) URL.revokeObjectURL(photoURL);
-    try {
-      const r = await fetch("/api/keyframe/" + f.id, { headers });
-      if (!r.ok) return;
-      const blob = await r.blob();
-      if (id === photoRequest) img.src = photoURL = URL.createObjectURL(blob);
-    } catch {}
-  }
-  slider.oninput = showMark;
-  const routePicker = $("#routeSelect");
-  let routeListKey;
-  routePicker.onchange = () => { showRoute(state); refreshSpatial(state,routePicker.value); };
-  async function listRoutes(s) {
-    const key = JSON.stringify([s.site, s.active, s.route_key]);
-    if (key === routeListKey) return;
-    routeListKey = key;
-    routePicker.hidden = true;
-    routePicker.replaceChildren(new Option("最新路线", ""));
-    if (s.active || !s.route_key) return;
-    try {
-      const routes = await api("routes");
-      if (routeListKey !== key || !routes.length) return;
-      for (const [i, r] of routes.entries()) {
-        const label = r.created.slice(5, 16) + " · " + r.run.slice(0, 8) + " · " + r.count + " 帧";
-        if (i === 0) routePicker.options[0].text = "最新 · " + label;
-        else routePicker.add(new Option(label, r.run));
-      }
-      routePicker.hidden = false;
-    } catch {
-      if (routeListKey === key) routeListKey = null;
-    }
-  }
-  async function showRoute(s) {
-    const run = routePicker.value;
-    const key = JSON.stringify([s.site, s.route_key, run, s.active, s.readonly]);
-    if (lastRoute === key) return;
-    lastRoute = key;
-    const following = !frames.length || +slider.value === frames.length - 1;
-    if (!s.route_key || frames[0]?.site !== s.site || frames[0]?.selection !== run) {
-      photoRequest++;
-      frames = [];
-      if (photoURL) URL.revokeObjectURL(photoURL);
-      $("#routePhoto").removeAttribute("src");
-      $("#routeView").hidden = true;
-      $("#routeSize").textContent = "";
-      $("#routeNote").textContent = "实机导航时自动记录，预览不产生轨迹。";
-    }
-    if (!s.route_key) return;
-    try {
-      const points = await api(run ? "route?run=" + encodeURIComponent(run) : "route");
-      if (lastRoute !== key || !points.length) return;
-      const newRun = frames[0]?.id !== points[0].id;
-      frames = points;
-      frames[0].site = s.site;
-      frames[0].selection = run;
-      $("#reviewNote").textContent = "蓝色数字为预测路标，橙色表示里程推算在机身后方。仅供回放。";
-      slider.max = frames.length - 1;
-      if (following || newRun) slider.value = slider.max;
-      $("#routeView").hidden = false;
-      $("#routeSize").textContent = frames.length + " 帧";
-      $("#routeNote").textContent =
-        "拖动回看 · 橙色箭头表示所选朝向，蓝色为返程或重访采样。相对里程可能漂移。";
-      showMark();
-    } catch {
-      if (lastRoute === key) lastRoute = null;
-    }
-  }
-  let historyKey, historySerial = 0;
-  const picker = $("#fieldSelect");
-  const form = $("#assessment"), sample = $("#sampleIndex");
-  let sampleURL, corrections, predictions, sampleID = 0;
-  function resetAssessment() {
-    renderTiming([], "");
-    form.hidden = true;
-    form.open = false;
-    ++sampleID;
-    URL.revokeObjectURL(sampleURL);
-    $("#observation").hidden = true;
-  }
-  async function showObservation() {
-    if (!form.open || form.hidden || !predictions.length) return;
-    const seq = ++sampleID, index = Number(sample.value), event = predictions[index-1];
-    const image = $("#observation");
-    image.hidden = true;
-    URL.revokeObjectURL(sampleURL);
-    $("#correction").disabled = !event;
-    $("#correction").value = corrections.get(index) || "";
-    const desc = $("#observedCommand");
-    desc.textContent = event ? "第 " + index + " / " + predictions.length + " 次 · " +
-      (event.prediction.stop ? "STOP" : "预测 " + event.prediction.speed.join(" / ")) : "请选择有效序号";
-    if (!event) return;
-    try {
-      const res = await fetch("/api/observation/" + picker.value + "/" + index, {headers});
-      if (!res.ok || res.status === 204) throw Error();
-      const blob = await res.blob();
-      if (seq !== sampleID) return;
-      image.src = sampleURL = URL.createObjectURL(blob);
-      image.hidden = false;
-    } catch {
-      if (seq === sampleID) desc.textContent += " · 无对应缩略图";
-    }
-  }
-  sample.onchange = showObservation;
-  form.ontoggle = showObservation;
-  $("#correction").onchange = ({target}) => {
-    const index = Number(sample.value);
-    if (!predictions[index-1]) return;
-    if (target.value) corrections.set(index, target.value);
-    else corrections.delete(index);
-  };
-  let originalResult;
-  function showFieldResult({outcome, note, collision}) {
-    const label = {success:"完成",failed:"失败",aborted:"中止"}[outcome];
-    $("#fieldResult").textContent = label
-      ? ["现场判定" + label, collision===true?"有碰撞，未通过":collision===false?"无碰撞":"碰撞待核实", note, "原始判定", originalResult].filter(Boolean).join(" · ")
-      : originalResult;
-  }
-  $("#saveAssessment").onclick = async () => {
-    const id = historySerial, takeovers = $("#takeovers");
-    const reference = $("#referenceMeters");
-    if (!takeovers.reportValidity() || !reference.reportValidity()) return;
-    const msg = $("#assessmentStatus");
-    try {
-      const submitted = {run:picker.value, task:$("#fieldTask").value,
-        setting:$("#fieldSetting").value, outcome:$("#fieldOutcome").value,
-        collision: ({"":null,yes:true,no:false})[$("#fieldCollision").value],
-        interventions: takeovers.value === "" ? null : Number(takeovers.value),
-        reference_m: reference.value === "" ? null : Number(reference.value),
-        note:$("#fieldNote").value, corrections:Array.from(corrections, ([index,action])=>({index,action}))};
-      await api("assess", submitted);
-      if (id === historySerial) {
-        msg.textContent = "已保存到当前场地";
-        showFieldResult(submitted);
-      }
-    } catch (e) { if (id === historySerial) msg.textContent = e.message; }
-  };
-  form.oninput = () => { $("#assessmentStatus").textContent = "尚未保存"; };
-  async function loadEvents() {
-    resetAssessment();
-    const restore = $("#restoreRoute");
-    restore.hidden = true;
-    const id = ++historySerial;
-    const list = $("#fieldEvents");
-    list.replaceChildren();
-    $("#fieldResult").textContent = "读取任务中…";
-    try {
-      const events = await api("field-runs/" + picker.value);
-      if (id !== historySerial) return;
-      renderTiming(events, picker.value);
-      const cp = events.findLast(e => e.kind === "checkpoint");
-      if (cp?.draft && events.at(-1).kind === "finish") {
-        restore.hidden = false;
-        restore.onclick = () => {
-          if (id !== historySerial) return;
-          $("#goal").value = cp.draft;
-          $("#goal").focus();
-        };
-      }
-      const n = (kind) => events.filter((e) => e.kind === kind).length;
-      originalResult = $("#fieldResult").textContent =
-        "任务 " + picker.value.slice(0, 8) + " · " + (events[0].text || "") + " · " +
-        n("cloud") + " 次云端请求 · " + n("prediction") + " 次预测 · " +
-        (events.at(-1).missing_final_heading ? "缺少返程后朝向核验 · 旧版记录为完成" :
-          events.at(-1).kind === "finish" ? events.at(-1).message : "记录未结束");
-      for (const e of events) {
-        let msg;
-        if (e.kind === "segment") msg = e.instruction;
-        if (e.kind === "cloud")
-          msg = [e.model, e.ms + " ms", e.error, e.answer?.action, e.answer?.evidence,
-            e.guide && "目标帧 " + e.guide.frame].filter(Boolean).join(" · ");
-        if (e.kind === "replan_result") msg = "恢复 · " + e.strategy + " · " + e.result;
-        if (e.kind === "replan_retry") msg = "切换恢复策略 · " + e.cause;
-        if (e.kind === "rua_finished") msg="Open-RUA · "+e.calls+" 次技能调用 · "+e.steps+" 段完成";
-        if (e.kind === "rua_tool" && e.phase==="finished") msg="Open-RUA · "+e.skill+(e.success?" · 已返回":" · 未完成");
-        if (e.kind === "rua_replan") msg="Open-RUA · "+(e.phase==="ready_to_replan"?"实况已更新，可以重新规划":e.phase==="observation_required"?"等待停稳后的新观察":e.phase);
-        if (e.kind === "home_goal") msg = "自主返程 · 起点相距约 " + e.range_m.toFixed(2) + " 米，去程参考线 " + e.outbound_m.toFixed(2) + " 米";
-        if (e.kind === "home_replan") msg = "自主返程 · 重新选路";
-        if (e.kind === "route_dispatch") msg = (e.guide?.direction==="home"?"起点方位引导":e.grid?"栅格 A*":"本机路线")+" · " + (e.action === "align" ? "调整朝向" : "沿规划路径行进") + (e.guide.frame>0?" · 路标 "+e.guide.frame:"");
-        if (e.kind === "map_scan") msg="按多视角目标方位观察 · "+(e.degrees<0?"右":"左")+"转 "+Math.abs(e.degrees)+"°";
-        if (e.kind === "pivot_observation") msg="原地转向 · 保留上一视角的观察位线索";
-        if (e.kind === "local_proximity") msg="观察位与近景一致 · "+(e.confirming?"第二帧":"第一帧")+"目标核验";
-        if (e.kind === "near_brake") msg=(e.source==="visual_growth"?"目标区域持续放大":"接近历史观察位")+" · 停车核验原目标";
-        if (e.kind === "approach_watch") msg=e.review_only?"保留多视角目标估计 · 仅提示停车观察":"多条历史路线定位一致 · 跟踪目标观察位";
-        if (e.kind === "feedback_fault") msg="里程异常 · "+e.reason+" · 模式 "+(e.mode??"未知")+" · 数据年龄 "+(e.age_ms??"未知")+" ms";
-        if (e.kind === "approach_review") msg="已停稳 · 重新观察原目标，记忆方位 "+e.degrees+"°";
-        if (e.kind === "route_reorient") msg="转向后进展不足 · 保留通路，按实测朝向重新规划";
-        if (e.kind === "grid_route") msg="通行栅格 A* · "+e.original_m.toFixed(2)+" → "+e.planned_m.toFixed(2)+" 米";
-        if (e.kind === "grid_replan") msg="第 "+e.attempt+" 次重规划 · "+e.reason+" · "+(e.points.length?"已重新选路":"未找到可用路线");
-        if (e.kind === "grid_exit") msg="偏离通行栅格，停车更新位置";
-        if (e.kind === "yaw_damping") msg="交替转向平滑 · "+e.raw[2].toFixed(2)+" → "+e.adjusted[2].toFixed(2)+" rad/s";
-        if (e.kind === "sfm_conflict") msg="定位不一致，未采用本次配准";
-        if (e.kind === "exception") msg=e.error+" · "+e.file+" "+e.line;
-        if (e.kind === "map_registered") msg = (e.source||"视觉")+" · 历史路线 " + e.reference.slice(0,8) + " · 对齐 " + e.pairs.length + " 处" + (e.odometry_gap?" · 里程延续 "+e.odometry_gap+" 帧":"");
-        if (e.kind === "stall_observe") msg = "平移停滞 · 先在原位核对 " + e.identity;
-        if (e.kind === "arc_blend") msg = "近段转向融合 · 角速度 " + e.raw[2].toFixed(2) + " → " + e.adjusted[2].toFixed(2) + " rad/s";
-        if (e.kind === "registered_return") msg = "返程采用历史通路 · 参考线 " + e.original_m.toFixed(2) + " → " + e.planned_m.toFixed(2) + " 米";
-        if (e.kind === "return_loop_removed") msg = "返程去除重叠段或微小折线 · 参考线 " + e.original_m.toFixed(2) + " → " + e.planned_m.toFixed(2) + " 米";
-        if (e.kind === "face_plan") msg = "面向地点 " + e.node + " · " +
-          ({initial:"出发航向",rays:"本次多视角估计",visit:"到访位置",registered_visit:"历史位置配准"}[e.source] || "地图估计") +
-          " · " + (e.degrees >= 0 ? "左" : "右") + "转约 " + Math.abs(e.degrees).toFixed(1) + "°";
-        if (e.kind === "face_verified") msg = "已停稳 · 与估计方位相差 " + Math.abs(e.error_deg).toFixed(1) + "°";
-        if (e.kind === "explore_view") msg="观察未探索分支 · "+(e.degrees>0?"左":"右")+Math.abs(e.degrees)+"° · 剩余 "+e.remaining+" 个方向";
-        if (e.kind === "route_reconnect") msg="重新接入路线 · "+(e.source||"视觉复核")+" · 帧 "+e.frames.join("、");
-        if (e.kind === "instance_trace") {
-          const reason = {flow:"光流不符",score:"置信度低",edge:"边缘或遮挡",gap:"采样中断",image:"图像无效",complete:"样本结束",unavailable:"跟踪器不可用"}[e.end] || "跟踪结束";
-          msg = "停车后连续跟踪 "+e.track.length+" / "+e.frames+" 帧 · "+reason+" · "+e.ms+" ms";
-          if(e.recovered?.length) msg+=" · 重新找到 "+e.recovered.length+" 张候选参照";
-        }
-        if (e.kind === "endpoint_check") msg = "停车近景核对 · " + (e.tracked ? "采用跟踪参照 · " : "") + e.evidence;
-        if (e.kind === "arrival_rejected") msg = "到达核验未通过 · " + e.reason;
-        if (e.kind === "landmark_lock") msg = "本段目标 · " + e.identity;
-        if (e.kind === "landmark_support") msg = "DINOv2 目标区域相似度 · " + e.score;
-        if (e.kind === "landmark_conflict") msg = "地标冲突 · " + e.reason + " · 本次候选 " + (e.candidate || "未见");
-        if (e.kind === "arrival_check") msg = "独立核验 · " + e.goal + " · " +
-          ({near:"近处", distant:"远处", absent:"未见目标", uncertain:"不确定"}[e.proximity] || "不确定");
-        if (e.kind === "verified") msg = "第 " + e.completed + " 段原始核验 · 地点 " + e.node + " · " + e.goal;
-        if (e.kind === "status") msg = e.message;
-        if (e.kind === "sighting") msg = "提前记住第 " + (e.target_step + 1) + " 段目标 · 横坐标 " + e.image_x + "/1000";
-        if (e.kind === "visual_stop") msg = "本段结束，停车复核地标";
-        if (e.kind === "step") msg = e.mode + " · " + e.goal;
-        if (e.kind === "backtrack") msg = "沿原路返回路口 " + e.node;
-        if (e.kind === "rejoin") msg = "已返回路口 " + e.node + "，继续探索";
-        if (e.kind === "blocked") msg = "受阻 " + e.edge.join(" → ") + (e.alternate.length ? " · 备选 " + e.alternate.join(" → ") : " · 没有已知备选");
-        if (e.kind === "link_down") msg = e.interface + " 链路中断";
-        if (!msg) continue;
-        const p = document.createElement("p");
-        p.textContent = e.at.slice(11, 19) + " · " + msg;
-        list.append(p);
-      }
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.textContent = "预测与底盘请求明细（速度单位 m/s、m/s、rad/s）";
-      details.append(summary);
-      details.ontoggle = () => {
-        if (!details.open || details.childElementCount > 1) return;
-        for (const e of events) {
-          let text;
-          if (e.kind === "prediction")
-            text = "预测 " + (e.prediction.stop ? "STOP" : e.prediction.speed.join(" / ")) + " · 帧龄 " + e.age_ms + " ms";
-          if (e.kind === "request")
-            text = (e.controller ? "里程纠偏 " : "请求 ") + e.speed.join(" / ") + (e.trial ? " · 记录 " + e.trial.slice(0, 8) : "");
-          if (e.kind === "route_stop")
-            text = "停车复核 · 路标 " + e.frame + " · 距终点约 " + e.goal_distance_m.toFixed(2) + " m";
-          if (!text) continue;
-          const line = document.createElement("p");
-          line.textContent = e.at.slice(11, 23) + " · " + text;
-          details.append(line);
-        }
-      };
-      if (n("prediction") || n("request")) list.append(details);
-      list.scrollTop = list.scrollHeight;
-      if (events.at(-1)?.kind !== "finish") return;
-      const data = await api("assess/" + picker.value);
-      if (id !== historySerial) return;
-      showFieldResult(data);
-      $("#fieldTask").value = data.task || "unknown";
-      $("#fieldSetting").value = data.setting || "unknown";
-      $("#fieldCollision").value = data.collision==null?"":data.collision?"yes":"no";
-      $("#fieldOutcome").value = data.outcome || "unknown";
-      $("#takeovers").value = data.interventions ?? "";
-      $("#referenceMeters").value = data.reference_m ?? "";
-      $("#fieldNote").value = data.note || "";
-      $("#assessmentStatus").textContent = "仅保存标注，不发送动作";
-      predictions = events.filter(e => e.kind === "prediction");
-      corrections = new Map((data.corrections || []).map(x=>[x.index,x.action]));
-      sample.max = predictions.length;
-      sample.value = 1;
-      $("#correctFrame").hidden = predictions.length === 0;
-      form.hidden = false;
-    } catch (err) {
-      if (id === historySerial) $("#fieldResult").textContent = err.message;
-    }
-  }
-  picker.onchange = loadEvents;
-  async function history(s) {
-    const key = JSON.stringify([s.site, s.active, s.version]);
-    if (key === historyKey) return;
-    historyKey = key;
-    const id = ++historySerial;
-    $("#fieldEvents").replaceChildren();
-    $("#fieldCount").textContent = "";
-    resetAssessment();
-    picker.hidden = true;
-    $("#fieldResult").textContent = s.active ? "任务结束后可查看回放。" : "当前场地暂无实机运行记录。";
-    if (s.active) return;
-    try {
-      const items = await api("field-runs");
-      if (id !== historySerial || !items.length) return;
-      picker.replaceChildren(...items.map(({run, first}) =>
-        new Option(first.at.slice(5,16).replace("T"," ") + " · " + first.text, run)));
-      $("#fieldCount").textContent = "最近 " + items.length + " 次";
-      picker.hidden = false;
-      loadEvents();
-    } catch (err) {
-      if (id === historySerial) $("#fieldResult").textContent = err.message;
-    }
+    if (h.observations) lines.push("参考历史观察 " + h.observations + " 次");
+    if (h.choice) lines.push("最近观察计划 · " + describeView(h.choice));
+    const window = h.coverage_window;
+    if (window) lines.push(states[window.state] + (Number.isFinite(window.displacement_m) ?
+      " · 近期净位移 " + window.displacement_m.toFixed(2) + " m · 累计转动 " + window.rotation_deg + "°" : ""));
+    else if (h.coverage === "active") lines.push(h.overlap ? "经过已搜索视角" : "正在记录搜索范围");
+    if (h.survey_cells) lines.push("规划经过 " + h.survey_cells + " 个新增地面栅格");
+    if (h.goal) lines.push(h.goal + (h.verdict ? " · " + states[h.verdict] : ""));
+    if (h.candidates || h.conflicts) lines.push("候选 " + h.candidates + " 个 · 近期反证 " + h.conflicts + " 条");
+    if (h.grounding) lines.push("当前目标 · " + h.grounding);
+    if (h.instance_conflict) lines.push("本段出现实例或方位冲突");
+    if (h.memory_id) lines.push("目标记忆 · " + h.memory_id.slice(-12));
+    if (h.prepared) lines.push("已复用技能计划 · " + planNames[h.prepared]);
+    if (h.effect) lines.push("恢复反馈 · " + states[h.effect]);
+    if (h.endpoint) lines.push(h.endpoint);
+    if (h.prefetched) lines.push("已复用后台检索结果");
+    box.replaceChildren(el("strong", h.progress ? "第 " + (h.step + 1) + " 段 · " + (states[h.progress] || h.progress) : "LightRUA 4.0"), lines.join("\n"));
   }
   function draw(s) {
-    if (!showing()) return;
-    if (state && s.version !== state.version) clearMonitor();
+    if (state && s.version !== state.version) {
+      clearMonitor();
+      hideFrame();
+    }
+    if (s.active && !state?.active && showing()) openPane("mission");
+    if (s.active || state?.site !== s.site) selectedRoute = "";
+    if (s.connected !== state?.connected) {
+      $("#viewports").classList.remove("mapPrimary");
+      $("#swap span").textContent = "放大地图";
+    }
     state = s;
-    refreshSpatial(s,routePicker.value);
-    $("#stop").disabled = false;
+    if (showing()) refreshSpatial(s, selectedRoute);
+    $("#camera").hidden = $("#swap").hidden = !s.connected;
+    $("#viewports").classList.toggle("dual", s.connected);
+    $("#network").className = "online";
+    $("#network").textContent = s.readonly ? "只读连接" : "服务在线";
+    $("#siteButton span").textContent = s.site;
+    $("#taskTitle").textContent = s.active || s.paused ? "当前任务" : "新任务";
+    $("#phase").textContent = s.reconnecting ? "重连中" : s.paused ? "已暂停" :
+      s.active ? (s.authorized ? "执行中" : s.driving ? "实机预检" : "预览中") : "待命";
+    $("#phase").classList.toggle("running", s.active);
+    $("#inspector").classList.toggle("inMission", !!(s.active || s.paused));
+    $("#recents").hidden = s.active || s.paused;
+    $("#livePause").hidden = !(s.active || s.paused);
+    $("#clearGoal").disabled = $("#goal").readOnly = !!(s.active || s.paused);
+    if ((s.active || s.paused) && s.text && $("#goal").value !== s.text) {
+      $("#goal").value = s.text;
+      countGoal();
+    }
+    $("#collectState").textContent = (s.connected ? "相机已连接" : "相机未连接") + " · " +
+      (s.odom.connected ? "里程已连接" : "里程未连接") +
+      (s.teaching.suspended ? " · 导航期间采集不可用" : "");
+    if (showing()) $("#stop").disabled = false;
+    $("#restoreRoute").disabled = s.paused || s.readonly;
+    $("#restoreRoute").textContent = s.paused ? "结束暂停任务后可载入路线" : "载入剩余路线";
     $("#linkCamera").textContent = s.connected ? "断开相机" : "连接相机";
     $("#linkCamera").disabled = s.readonly;
-    $("#cameraAge").textContent =
-      s.interface +
-      (s.carrier === false ? " · 链路中断" : "") +
-      " · " +
-      (s.age == null
-        ? s.connected
-          ? "等待画面"
-          : "未连接"
-        : s.age + " ms 前取帧");
+    $("#cameraAge").title = s.interface || "";
+    $("#cameraAge").textContent = s.carrier === false ? "相机链路中断"
+      : !s.connected ? "相机未连接"
+      : s.age == null ? "等待画面" : s.age + " ms 前取帧";
     $("#emptyFrame").textContent = s.error || "连接 AS2-W 查看第一视角";
     if (s.age == null) hideFrame();
     $("#mode").textContent = s.readonly
@@ -590,7 +215,12 @@
           : "底盘已禁用";
     if (s.trial_only)
       $("#mode").textContent = s.driving ? "短试 · 实机" : "仅短试";
-    $("#driveZone").hidden = !s.enabled && !s.trial_only;
+    const mode = $("#mode");
+    mode.textContent += s.build_id ? " · " + s.build_id : " · 版本未知";
+    if (s.outdated !== undefined) mode.dataset.stale = String(s.outdated);
+    if (mode.dataset.stale === "true") mode.textContent += " · 代码已更新，空闲时请重启服务";
+    $("#driveZone").hidden = !s.driving || !s.active || (s.authorized && !s.reconnecting);
+    $("#liveDrive").hidden = $("#livePreview").hidden = !!(s.active || s.paused);
     $("#liveDrive").textContent = s.trial_only ? "准备低速短试" : "实机任务";
     $("#livePreview").disabled = s.age == null || s.readonly;
     $("#liveDrive").disabled =
@@ -601,7 +231,7 @@
       s.readonly ||
       !!s.error;
     $("#authorize").textContent = s.authorized
-      ? "运行中 · 停止请点右上角或按 Esc"
+      ? s.reconnecting ? "等待重连 · 恢复后自动重规划，按 Esc 取消" : "运行中 · 停止请点右上角或按 Esc"
       : "确认启动";
     $("#authorize").disabled =
       s.carrier === false ||
@@ -617,13 +247,12 @@
     $("#livePause").textContent = s.paused ? "继续" : "暂停";
     $("#unload").disabled = s.active || s.readonly || !s.engine;
     $("#chooseSite").disabled = $("#clearSite").disabled =
-      s.active || s.readonly;
+      s.active || s.paused || s.readonly;
     feedback(s);
     demos(s);
     if (s.active) $("#reviewBox").hidden = true;
-    listRoutes(s);
-    showRoute(s);
-    history(s);
+    records.update(s);
+    if (currentPage === "memory" && s.graph) renderPlaces(s);
     const m = s.retrieval,
       h = s.guidance;
     $("#matchInfo").textContent =
@@ -652,7 +281,7 @@
           (h.fusion ? " · LoTIS " + h.fusion.status + (h.fusion.side ? "（" + h.fusion.side + "）" : "") : "")
         : "";
     if (s.trial_only && s.driving) $("#livePreview").disabled = true;
-    $("#siteLabel").textContent = s.site + " · " + s.graph.nodes.length + " 处";
+    $("#siteLabel").textContent = s.site + (s.graph ? " · " + s.graph.nodes.length + " 处" : "");
     $("#siteName").placeholder = s.site;
     $("#usage").textContent = "千问 " + s.calls + " / 60";
     const run = s.execution;
@@ -677,11 +306,15 @@
         cloud.ms == null
           ? "本地优先　·　云端 " + s.models.observe
           : "上次云端请求 " +
-            cloud.model +
+            cloud.model + (cloud.effort==="high" ? " · 深度思考" : cloud.effort==="low" ? " · 低档思考" : "") +
             "　·　" +
             (cloud.ms / 1000).toFixed(2) +
             " 秒";
     }
+    showSupervisor(s.harness);
+    $("#executionBlock h3").textContent = s.steps.length
+      ? "执行进度 · " + Math.min(s.index + 1, s.steps.length) + " / " + s.steps.length
+      : s.active ? "执行进度" : "运行状态";
     $("#liveStatus").textContent = s.error || s.status;
     $("#vision").textContent = s.scene || "相机预览仅在本机显示。";
     $("#instruction").textContent = s.local || "等待局部指令";
@@ -697,7 +330,10 @@
         p.limited.join(" / ") +
         " (m/s, m/s, rad/s)"
       : "暂无运动建议";
-    $("#liveLog").textContent = [...s.log].reverse().join("\n");
+    if (currentPage === "live" && !$("#logs").hidden) {
+      $("#liveLog").replaceChildren(...[...s.log].reverse().map(text => el("p",text)));
+      if (!s.log.length) $("#liveLog").textContent = "暂无运行日志";
+    }
     $("#liveSteps").replaceChildren(
       ...s.steps.map((k, i) =>
         el(
@@ -707,54 +343,6 @@
         ),
       ),
     );
-    const store = s.long_memory || {version: 0, objects: []};
-    $("#memoryTitle").textContent = "场地长期记忆 · " + store.objects.length + " 个实例 · 地图修订 " + (store.map_version || 0) + " · " + (store.experience?.runs || 0) + " 次任务";
-    const key = JSON.stringify([s.site, s.graph, s.current, s.passages, store.version, store.experience, store.objects.map(o => o.review_flag)]);
-    if (key !== graph) {
-      graph = key;
-      $("#memoryItems").replaceChildren(...store.objects.map(obj => {
-        const row = document.createElement("p");
-        const pos = obj.position ? obj.uncertainty + " · " + obj.position.join(", ") + " m（局部坐标 " + obj.position_frame.slice(0, 7) + "）" : "尚无可靠物体坐标";
-        row.textContent = obj.aliases.join(" / ") + " · 停靠点 " + obj.approach + " · 已到访 " + obj.visits + " 次 · " + pos
-          + (obj.sensitivity_m ? " · 方位误差敏感度 " + obj.sensitivity_m + " m" : "")
-          + (obj.review_flag ? " · 有碰撞或接管记录，停用实例引导" : "");
-        row.title = obj.id + " · " + obj.last_observed;
-        return row;
-      }));
-      for (const img of all("#places img")) URL.revokeObjectURL(img.src);
-      $("#places").replaceChildren(
-        ...s.graph.nodes.map((n) => {
-          const d = el("div", ""),
-            img = el("img", "");
-          img.alt = "地点 " + n.id;
-          d.append(
-            img,
-            document.createTextNode(
-              (s.current === n.id ? "● " : "") + n.id + " · " + n.name,
-            ),
-          );
-          fetch("/api/place/" + n.id, { headers })
-            .then((r) => (r.ok ? r.blob() : null))
-            .then((b) => {
-              if (b && img.isConnected) img.src = URL.createObjectURL(b);
-            })
-            .catch(() => {});
-          return d;
-        }),
-      );
-      $("#links").textContent = s.graph.links.length
-        ? "观察顺序  " + s.graph.links.map((x) => x.join(" → ")).join("　")
-        : "尚未记录相邻地点";
-      $("#routeMemory").hidden = !s.passages?.length;
-      $("#passages").replaceChildren(...(s.passages || []).map(edge => {
-        const p = document.createElement("p");
-        p.textContent = [edge.a + " → " + edge.b,
-          edge.blocked ? "最近受阻" : edge.reverse ? "双向走过" : "仅本方向走过",
-          "约 " + edge.distance + " m",edge.corners.length + " 处转角",
-          edge.count + " 次",edge.at].join(" · ");
-        return p;
-      }));
-    }
   }
   function hideFrame() {
     $("#feed").hidden = true;
@@ -762,24 +350,34 @@
     if (currentURL) URL.revokeObjectURL(currentURL);
     currentURL = null;
   }
+  const frameVisible = () => showing() || currentPage === "collect";
   async function frame() {
-    if (!showing() || !state?.connected || fetching) return;
+    if (!frameVisible() || !state?.connected || fetching || pendingAction) return;
+    const n = serial, version = state.version;
+    const current = () => n === serial && version === state.version && frameVisible() && state.connected;
     fetching = true;
     try {
       const r = await fetch("/api/frame", {
         headers,
         signal: AbortSignal.timeout(1100),
       });
+      if (!current()) return;
+      if (r.status === 409) {
+        hideFrame();
+        return;
+      }
       if (!r.ok) throw Error();
       const blob = await r.blob();
-      if (!showing() || !state.connected) return;
+      if (!current()) return;
       const old = currentURL;
       currentURL = URL.createObjectURL(blob);
       $("#feed").src = currentURL;
       $("#feed").hidden = false;
       frameAt = performance.now();
+      frameStamp = Number(r.headers.get("X-Frame-Stamp"));
       if (old) URL.revokeObjectURL(old);
     } catch {
+      if (!current()) return;
       hideFrame();
       release();
     } finally {
@@ -787,23 +385,31 @@
     }
   }
   async function refresh() {
-    if (!showing() || reading) return;
+    const keepSession = state && !state.readonly && (state.paused || state.connected ||
+      state.odom.connected || state.teaching.active || state.teaching.training);
+    if ((!keepSession && ["control","connect"].includes(currentPage)) || reading || pendingAction) return;
     reading = true;
     const n = serial;
     try {
       const s = await api("live");
       if (serial === n) draw(s);
     } catch {
+      if (n !== serial) return;
       release();
       hideFrame();
+      $("#network").className = "";
+      $("#network").textContent = "服务离线";
       $("#liveStatus").textContent = "控制台失联，请检查设备";
+      for (const id of ["liveDrive","livePreview","livePause","linkCamera","odoLink"])
+        $("#" + id).disabled = true;
       $("#authorize").disabled = true;
     } finally {
       reading = false;
     }
   }
   async function send(action, site = "") {
-    if (!state && action !== "stop") return;
+    if ((!state || pendingAction) && action !== "stop") return;
+    pendingAction = true;
     const n = ++serial;
     clearMonitor();
     try {
@@ -817,10 +423,14 @@
       if (action === "drive" || action === "trial" || action === "resume")
         confirmedVersion = s.version;
       draw(s);
-      if (action === "site") $("#siteName").value = "";
+      if (["site","clear"].includes(action)) {
+        $("#siteName").value = "";
+        warn(s.status);
+      }
     } catch (e) {
-      warn(e.message);
-      refresh();
+      if (n === serial) warn(e.message);
+    } finally {
+      if (n === serial) pendingAction = false;
     }
   }
   function clearMonitor() {
@@ -834,7 +444,7 @@
   }
   $("#authorize").onclick = () => {
     if (
-      monitor ||
+      monitor || pendingAction || !state ||
       !state.driving ||
       !state.run_ready ||
       state.version !== confirmedVersion ||
@@ -842,19 +452,20 @@
       performance.now() - frameAt > 750
     )
       return;
-    const version = state.version;
+    const version = state.version, n = serial;
     $("#authorize").disabled = true;
     function beat(action) {
+      if (n !== serial) return;
       if (
         !showing() ||
         document.hidden ||
-        !currentURL ||
-        performance.now() - frameAt > 750 ||
         state.version !== version
       )
         return release();
-      api("live", { action, sent_ms: Date.now(), pulse: ++pulse, version })
+      if (!currentURL || performance.now() - frameAt > 750) action = "hold";
+      api("live", { action, sent_ms: Date.now(), pulse: ++pulse, version, frame_stamp: frameStamp })
         .then((s) => {
+          if (n !== serial) return;
           if (s.version !== version) {
             if (state.version === version) {
               clearMonitor();
@@ -865,7 +476,7 @@
           if (version === state.version && !s.authorized && monitor) release();
         })
         .catch(() => {
-          if (state.version === version) release();
+          if (n === serial && state.version === version) release();
         });
     }
     monitor = setInterval(() => beat("heartbeat"), 120);
@@ -885,7 +496,8 @@
   $("#clearSite").onclick = () => {
     if (
       confirm(
-        "清除「" + state.site + "」的全部地点图片、路线、示范与训练结果？此操作不可撤销。",
+        "清除「" + state.site + "」的全部地点图片、路线、示范与训练结果？此操作不可撤销。" +
+          (state.scan_key != null ? "任务新增的观测也会清除，完整场地底图将保留。" : ""),
       )
     )
       send("clear", state.site);
@@ -909,16 +521,20 @@
     )
       send("drive");
   };
-  window.stopLive = () => send("stop");
-  window.refreshLive = () => {
-    $("#stop").disabled = false;
-    refresh();
+  $("#stop").onclick = () => { if (showing()) send("stop"); };
+  setInterval(refresh,550);
+  setInterval(frame,200);
+  refresh();
+  return {
+    monitoring,
+    mapRoute(id) { selectedRoute = id; },
+    enter() {
+      if (currentPage === "collect") $("#collectPreview").append($("#camera"));
+      else $("#viewports").insertBefore($("#camera"),$("#swap"));
+      if (!frameVisible()) hideFrame();
+      if (showing()) openPane("mission");
+      if (state) draw(state);
+      refresh();
+    },
   };
-  window.leaveLive = () => {
-    release();
-    hideFrame();
-    if (state?.active && !state.readonly) send("stop");
-  };
-  setInterval(refresh, 550);
-  setInterval(frame, 200);
 })();

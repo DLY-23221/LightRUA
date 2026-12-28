@@ -29,9 +29,9 @@ python3.11 -m venv .venv
 test -f LightNav-0.5/checkpoints/LightNav-0.5/eval_config.json
 ```
 
-[补丁](../patches/flashinfer-warmup.patch)使启动脚本可以关闭一次额外的 FlashInfer 预热。如果 `apply --check` 报错，先核对上游 `vllm_utils.py` 是否已变更或已包含此选项。不要对不匹配的版本强行应用。
+[补丁](../patches/flashinfer-warmup.patch)使启动脚本可以关闭一次额外的 FlashInfer 预热。应用前通过 `git apply --check` 检查补丁与上游 `vllm_utils.py` 的兼容性。
 
-[启动脚本](../serve_lightnav.py)提供 8 GB 显存参考配置。它使用语言层 FP8、视觉层 BF16、eager 模式、单请求、2,048 token 上下文和 0.25 GiB 固定 KV 缓存。它会在临时目录调整历史采样，原权重目录保持不变。其他 GPU 的可用显存、FP8 支持和推理延迟需要单独测试。
+[启动脚本](../serve_lightnav.py)提供 8 GB 显存参考配置。它使用语言层 FP8、视觉层 BF16、eager 模式、单请求、2,048 token 上下文和 0.25 GiB 固定 KV 缓存。它会在临时目录调整历史采样，原权重目录保持不变。
 
 控制台优先连接 `127.0.0.1:8050`，需要时会从根目录的 `.venv` 拉起推理进程。单独排查模型时，可以手动运行以下命令，等待日志出现 `READY`。
 
@@ -63,7 +63,7 @@ PY
 
 ## 可选的千问视觉与语义服务
 
-模拟演练无需凭据。现场任务涉及复杂指令、陌生场景或目标消歧时可能发出云端请求，上传指令、关键帧和必要的参考图并消耗 API 额度。只在允许上传现场信息的情况下配置。模型常量见 [adapters.py](../lightRUA/adapters.py)，当前为 `qwen3.8-flash`，请确认所在账号已开通相应服务。
+模拟演练无需凭据。实机任务通过百炼 Responses API 调用 [Qwen4-Max](../lightRUA/adapters.py)，请求包含任务指令、关键帧和相关参考图，按服务商标准计费。默认采用自适应推理策略，针对任务规划、目标消歧和复杂恢复启用深度思考。高频观测使用非思考模式。
 
 使用密钥管理器注入 `DASHSCOPE_API_KEY`，或在启动控制台的 Bash 终端临时输入。输入内容不会回显，也不会作为命令文本保存。
 
@@ -73,7 +73,7 @@ echo
 export DASHSCOPE_API_KEY
 ```
 
-默认使用 `dashscope.aliyuncs.com`。使用北京工作空间专属域名时，可设置 `DASHSCOPE_WORKSPACE` 为工作空间 ID。[配置入口](../lightRUA/provider.py)只读取环境变量。退出控制台后可执行 `unset DASHSCOPE_API_KEY DASHSCOPE_WORKSPACE`。不要把凭据写进代码、启动脚本、截图或问题报告。
+默认使用 `dashscope.aliyuncs.com`。使用北京工作空间专属域名时，可设置 `DASHSCOPE_WORKSPACE` 为工作空间 ID。[配置入口](../lightRUA/provider.py)只读取环境变量。退出控制台后可执行 `unset DASHSCOPE_API_KEY DASHSCOPE_WORKSPACE`。
 
 ## 现场检查
 
@@ -81,7 +81,7 @@ export DASHSCOPE_API_KEY
 2. 使用「只读预览」查看模型预测与任务分解。预览会使用已配置的推理服务，禁用底盘运动。检查日志中是否有断流、目标混淆或模型不匹配。
 3. 退出预览进程，再用 `lightRUA/.venv/bin/python -B lightRUA/server.py --enable-drive` 启动。核对任务后在网页点击确认。
 
-**运行模式**　省略模式参数时默认开放实机入口。开发、回放或诊断时请显式使用 `--read-only`。控制台仅监听回环地址，请勿转发为公网控制接口。
+**运行模式**　省略模式参数时默认开放实机入口。开发、回放与诊断使用 `--read-only`。控制台仅监听本机回环地址。
 
 ## 可选本地模型
 
@@ -91,11 +91,22 @@ export DASHSCOPE_API_KEY
 | --- | --- |
 | DINOv2 小型 INT8 地点检索 | `bash offline/vision/fetch.sh dino` |
 | YOLO-World 与 CLIP 文本编码 | `bash offline/vision/fetch.sh world` |
-| Depth Anything V2 Small 深度估计 | `sh offline/environment/fetch.sh`，另有 `uint8` 变体 |
+| Depth Anything V2 Small 环境重建 | `sh offline/environment/fetch.sh` |
+| 前视近场监测 · UINT8 | `sh offline/environment/fetch.sh uint8` |
 | NanoTrack 视觉跟踪 | `sh offline/nanotrack/fetch.sh` |
 | stella_vslam 离线对照 | `bash offline/stella/build.sh`，需要 CMake、C++17、OpenCV 开发包、Eigen、yaml-cpp、spdlog、SQLite、SuiteSparse、nlohmann-json 及 curl |
 
 权重获取脚本在落盘前核对 SHA-256。请先查阅 [DINOv2](https://huggingface.co/onnx-community/dinov2-small)、[YOLO-World 导出模型](https://huggingface.co/Instemic/yolo-world-onnx)、[CLIP](https://huggingface.co/Xenova/clip-vit-base-patch32) 及 [Depth Anything V2](https://huggingface.co/onnx-community/depth-anything-v2-small) 对应的使用条款。
+
+### 稠密场地底图
+
+[导入工具](../lightRUA/import_site_scan.py) 使用同一次建图导出的彩色点云与相机配准数据。输入目录包含 `deliverables/indoor.ply`、`next/feat.db` 和 `next/tri2/`，其中 `tri2/` 保存 `names`、`obs`、`xyz`、`result` 与 `intrinsic`。
+
+```bash
+.venv/bin/python -B import_site_scan.py /path/to/survey
+```
+
+默认场地从 `.runtime/site-scan/` 读取底图、正射投影和定位索引。实机观测独立保存，配准后的地面与障碍证据参与路径规划。`LIGHTRUA_DENSE_NAV=0` 可关闭稠密底图对规划的影响。
 
 ### LoTIS 反向路线定位
 
@@ -117,4 +128,4 @@ git -C .runtime/lotis/dinov3 checkout 6876159a11b4df116f30f667f8c9888617df0751
 
 - [LightNav 的随附许可](../patches/LightNav-LICENSE.txt)对应补丁所涉及的上游项目。完整 LightNav、机器人 SDK、模型与第三方研究仓库由使用者分别安装。
 - 控制台使用 [Leaflet](../lightRUA/static/vendor/leaflet.LICENSE.txt) 和 [Three.js](../lightRUA/static/vendor/three.LICENSE.txt) 的前端构建产物。重建方式见 [build.sh](../lightRUA/offline/environment/build.sh)。
-- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。模拟演练截图来自本机控制台。多目标导航的两幅环境地图和控制台动图由同一次实机任务的记录渲染。人物跟随动图使用另一场实机任务的里程、推理和任务日志。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。
+- 封面使用[宇树 As2-W 官网](https://www.unitree.com/As2-W/)的[产品渲染图](https://www.unitree.com/images/b53aa7f28733499f9c5f93548fee2baa_800x800.png)。模拟演练截图来自 4.0 控制台。实机动图以历史任务的传感器数据、模型输出和执行日志在新版界面回放。多目标导航的两幅地图与前视画面使用同一组路线关键帧。人物跟随使用同期里程与前视观测。接口测试使用[合成场景](../lightRUA/tests/scene.jpg)。

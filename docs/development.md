@@ -4,13 +4,15 @@
 
 ## 任务执行流程
 
-模拟演练由 [mission.py](../lightRUA/mission.py) 调度。以「找到一间会议室，回来，再带我去刚才找到的那间会议室。」为例，演练路径依次经过会议室、起点和同一间会议室。实机任务由 [live.py](../lightRUA/live.py) 组织，结合现场观测和任务进度选择技能。
+模拟演练由 [mission.py](../lightRUA/mission.py) 调度。以「找到一间会议室，回来，再带我去刚才找到的那间会议室。」为例，演练路径依次经过会议室、起点和同一间会议室。实机任务由 [live.py](../lightRUA/live.py) 接入控制台。[任务执行器](../lightRUA/mission_runtime.py) 管理阶段切换，[决策运行时](../lightRUA/decision_runtime.py) 按任务与分段校验异步结果，[运动控制器](../lightRUA/motion_runtime.py) 独立更新底盘指令。
 
 | 模块 | 实现入口 | 测试重点 |
 | --- | --- | --- |
 | 指令解析 | [planner.py](../lightRUA/planner.py) · [turns.py](../lightRUA/turns.py) | 本地解析与转向指令是否保留用户指定的顺序 |
 | 目标引用 | [task_graph.py](../lightRUA/task_graph.py) · [site_memory.py](../lightRUA/site_memory.py) | 区分任务中的步骤引用、场地中的地点编号和当前观测 |
 | 技能调度 | [skill_tree.py](../lightRUA/skill_tree.py) · [rua_runtime.py](../lightRUA/rua_runtime.py) | 行为树在阶段边界选择技能，Open-RUA 执行并发布事件 |
+| 执行评估 | [harness.py](../lightRUA/harness.py) · [segment_runtime.py](../lightRUA/segment_runtime.py) | 目标证据、搜索覆盖、进度变化和技能切换 |
+| 场地底图 | [site_scan.py](../lightRUA/site_scan.py) · [dense_nav.py](../lightRUA/dense_nav.py) | 跨任务坐标配准、地面证据与规划代价 |
 | 目标跟踪 | [vocabulary.py](../lightRUA/vocabulary.py) · [instance.py](../lightRUA/instance.py) · [arrival.py](../lightRUA/arrival.py) | 同类物体、目标被遮挡、看到目标但尚未接近 |
 | 跨任务定位 | [atlas.py](../lightRUA/atlas.py) · [relocalize.py](../lightRUA/relocalize.py) · [location_belief.py](../lightRUA/location_belief.py) | 变换来自哪个里程坐标系，是否有足够的对应关系 |
 | 返程规划 | [route_grid.py](../lightRUA/route_grid.py) · [trail.py](../lightRUA/trail.py) · [navigation.py](../lightRUA/navigation.py) | 自由返程与原路返回的路线选择 |
@@ -42,17 +44,11 @@ PYTHONPATH=.runtime/research/deps .venv/bin/python -B sim_stress.py --count 20
 
 ### 网页测试
 
-在独立的 `18060` 端口启动测试实例。它使用内存数据库，关闭实机控制，不使用日常控制台的 `8060` 端口。
-
-```bash
-.venv/bin/python -B tests/preview_server.py
-```
-
-另开终端，在 `lightRUA/` 下使用 Node.js 运行以下命令。测试覆盖模拟演练、指令切换、任务记录、接口页面和移动端布局。完成后退出上述测试服务。
+浏览器测试通过 Node.js 和 Playwright 运行。测试入口在本机分配独立回环端口，使用内存数据库，覆盖模拟演练、任务切换、历史记录、三维地图和移动端布局。
 
 ```bash
 npm install --prefix .runtime/browser --no-save playwright-core@1.55.0 @sparticuz/chromium@140.0.0
-NODE_PATH="$PWD/.runtime/browser/node_modules" node tests/browser.cjs
+NODE_PATH="$PWD/.runtime/browser/node_modules" .venv/bin/python -B tests/browser_preview.py
 ```
 
 网页脚本和样式位于 [static](../lightRUA/static)。只有修改 Three.js 查看器或前端依赖时才需要执行 `sh offline/environment/build.sh`。
@@ -61,8 +57,8 @@ NODE_PATH="$PWD/.runtime/browser/node_modules" node tests/browser.cjs
 
 实机运行记录保存在 `.runtime/places.db`，演练记录保存在 `.runtime/missions.db`。历史记录按场地检索，跨任务坐标转换依赖重定位结果。
 
-1. 在「任务记录」找到要分析的实机运行记录。核对分段、模型建议、实际请求、停车反馈和现场结果。
-2. 在「现场导航」的路线回放中选择一趟包含去程与返程的记录。记下任务编号和去程最后一帧编号。去程结束后应留有独立的返程样本。
+1. 在「记录」中选择实机任务。核对分段、模型建议、实际请求、停车反馈和现场结果。
+2. 在「路线」中选择一趟包含去程与返程的记录。记下任务编号和去程最后一帧编号。去程结束后应留有独立的返程样本。
 3. 如需生成离线对照，按提示填入自己的编号。此命令不调用相机或底盘。
 
 ```bash
@@ -75,9 +71,14 @@ read -rp '去程末帧编号 ' THROUGH
 
 [dataset.py](../lightRUA/dataset.py) 支持按任务导出样本和汇总评测。分开记录同一起点、不同起点和新场地。未现场核实的结果保留为未知。系统显示完成、现场确认到达、无碰撞、无人工接管分别记录。遥操数据仅供离线研究。
 
-## 在线与离线的边界
+[执行审计](../lightRUA/agent_audit.py) 从本地数据库读取执行报告、恢复效果、搜索覆盖与经验采纳记录。使用 `--site`、`--build` 或 `--day` 可分别按场地、版本或日期筛选。
+
+```bash
+.venv/bin/python -B agent_audit.py --runs
+```
+
+## 运行组件与离线评测
 
 - [Open-RUA](https://github.com/Open-RUA/uni-robot-agent) 的技能、执行器和事件接口用于运行时。任务状态和空间记录由本机保存。
-- [OpenNavMap](https://github.com/RPL-CS-UCL/OpenNavMap) 和 [CROSS](https://github.com/jiaming-ai/CROSS) 的互操作评估入口是 [validate_maps.py](../lightRUA/validate_maps.py)，需另行安装上游工程及其依赖。这些离线验证没有部署上游完整 ROS 或 GPU 定位栈。
+- [OpenNavMap](https://github.com/RPL-CS-UCL/OpenNavMap) 和 [CROSS](https://github.com/jiaming-ai/CROSS) 的互操作评估入口是 [validate_maps.py](../lightRUA/validate_maps.py)，需另行安装上游工程及其依赖。
 - [benchmark_language.py](../lightRUA/benchmark_language.py) 用于本地语言模型实验，与默认云端辅助路径分开。
-- 提交变更前用 `git diff --cached --name-only` 核查文件。运行目录、虚拟环境、场地照片、密钥、原始遥操样本和模型权重都应留在本机。共享故障报告前请去掉现场标识和私密信息。

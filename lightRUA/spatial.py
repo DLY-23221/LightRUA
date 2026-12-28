@@ -7,6 +7,7 @@ from itertools import combinations
 
 import cv2
 import networkx as nx
+import experience
 import numpy as np
 
 from atlas import display, fit, goal_key, transforms
@@ -29,28 +30,86 @@ def retrace(text):
 
 def history_evidence(db, site, run, destination=None):
     """Explicit reviews take precedence. Otherwise require autonomous arrival evidence."""
+    if db.execute(
+        """SELECT 1 FROM demos WHERE site=? AND run=?
+        UNION ALL SELECT 1 FROM rejected_visits WHERE site=? AND run=?""",
+        (site, run, site, run),
+    ).fetchone():
+        return False
     row = db.execute(
         "select data from assessments where site=? and run=?", (site, run)
     ).fetchone()
     if row:
         label = json.loads(row[0])
-        return (
-            label.get("outcome") == "success"
-            and label.get("collision") is False
-            and label.get("interventions") == 0
+        if (
+            label.get("outcome") != "success"
+            or label.get("collision") is not False
+            or label.get("interventions") != 0
+            or label.get("corrections")
+        ):
+            return False
+        # A separately reviewed mapping trip need not contain a named stop.
+        if destination is None:
+            return True
+        return bool(
+            db.execute(
+                "select 1 from usable_passages where site=? and run=? and (? is null or b=?)",
+                (site, run, destination, destination),
+            ).fetchone()
         )
-    return bool(
-        db.execute(
-            """
-        SELECT 1 FROM usable_passages p JOIN run_events e USING(site,run)
+    records = db.execute(
+        """
+        SELECT e.data,p.first,p.last FROM usable_passages p JOIN run_events e USING(site,run)
         WHERE p.site=? AND p.run=? AND (? IS NULL OR p.b=?)
         AND json_extract(e.data,'$.kind')='verified'
         AND json_extract(e.data,'$.node')=p.b
-        AND json_extract(e.data,'$.task_kind') IN ('go','return','revisit')
-        LIMIT 1""",
-            (site, run, destination, destination),
-        ).fetchone()
+        """,
+        (site, run, destination, destination),
     )
+    for data, first, last in records:
+        event = json.loads(data)
+        if event.get("task_kind") in ("go", "return", "revisit"):
+            return True
+        if event.get("task_kind") is not None or not event.get("goal"):
+            continue
+        # Old journals lacked task_kind. Require a matching measured arrival,
+        # a named sightline and a positive terminal report from the SAME trial.
+        step = event.get("step")
+        if type(step) is not int or event.get("completed") != step + 1:
+            continue
+        from navigation import landmark_goal
+
+        if not db.execute(
+            """SELECT 1 FROM trusted_visits v
+            JOIN map_rays r USING(site,run,step)
+            JOIN route_frames f USING(site,run,node)
+            JOIN passage_frames p USING(site,run)
+            WHERE v.site=? AND v.run=? AND v.step=? AND v.node=?
+            AND v.alias=? AND r.goal=v.alias AND f.id=? AND f.event='place'
+            AND p.first=? AND p.last=f.id AND json_array_length(p.frames)>=2
+            AND json_extract(p.frames,'$[0]')=p.first AND json_extract(p.frames,'$[#-1]')=p.last""",
+            (site, run, step, event["node"], landmark_goal(event["goal"]), last, first),
+        ).fetchone():
+            continue
+        terminal = json.loads(
+            db.execute(
+                "select data from run_events where site=? and run=? order by id desc limit 1",
+                (site, run),
+            ).fetchone()[0]
+        )
+        if (
+            terminal.get("kind") == "finish"
+            and not terminal.get("initial_message")
+            and terminal.get("message")
+            in ("各段已通过视觉核验", "各段已完成 · 已核对出发航向并停稳")
+            and not db.execute(
+                """select 1 from run_events where site=? and run=?
+                and json_extract(data,'$.kind') in ('feedback_fault','teleop','takeover','collision','exception','link_down')""",
+                (site, run),
+            ).fetchone()
+        ):
+            return True
+    return False
 
 
 def path_length(path):
@@ -318,6 +377,13 @@ def match_sequences(recent, history, cache=None):
 
 
 class SpatialMap:
+    @classmethod
+    def reader(cls, db):
+        """Query an existing schema without running migrations."""
+        obj = cls.__new__(cls)
+        obj.db = db
+        return obj
+
     def __init__(self, db):
         self.db = db
         db.executescript("""
@@ -531,8 +597,8 @@ class SpatialMap:
                     continue
                 for i, name, x, y, a in self.db.execute(
                     """SELECT step,goal,x,y,angle FROM map_rays m WHERE site=? AND run=?
-                    AND NOT EXISTS (SELECT 1 FROM rejected_visits r
-                        WHERE r.site=m.site AND r.run=m.run AND r.step=m.step)
+                    AND NOT EXISTS (SELECT 1 FROM navigation_exclusions r
+                        WHERE r.site=m.site AND r.run=m.run)
                     ORDER BY stamp DESC""",
                     (site, trip),
                 ):
@@ -706,6 +772,7 @@ class SpatialMap:
         stations = {}
         edges = set()
         cost = path_length(path)
+        priors = experience.route_priors(self.db, site, run)
         for ref, t in transforms(self.db, site, run).items():
             if ref == run or not history_evidence(self.db, site, ref):
                 continue
@@ -717,8 +784,8 @@ class SpatialMap:
                 )
             }
             marks.update(local)
-            for encoded, destination in self.db.execute(
-                """select f.frames,p.b from usable_passages p join passage_frames f using(site,run,first,last)
+            for encoded, destination, origin, length in self.db.execute(
+                """select f.frames,p.b,p.a,p.distance from usable_passages p join passage_frames f using(site,run,first,last)
                 where p.site=? and p.run=? and not exists
                 (select 1 from blocked b where b.site=p.site and b.a=p.a and b.b=p.b)""",
                 (site, ref),
@@ -726,12 +793,14 @@ class SpatialMap:
                 if not history_evidence(self.db, site, ref, destination):
                     continue
                 keys = json.loads(encoded)
-                if any(k not in local for k in keys):
+                if len(keys) < 2 or any(k not in local for k in keys):
                     continue
+                edge = aliases.get(keys[0], origin), aliases.get(keys[-1], destination)
+                factor = experience.edge_factor(priors, edge, length) if length else 1.0
                 for a, b in zip(keys, keys[1:]):
                     d = marks[a].pose.distance(marks[b].pose)
                     if d <= 1.35 and a < b:
-                        graph.add_edge(a, b, weight=d)
+                        graph.add_edge(a, b, weight=d * factor)
 
             for k in local:
                 if k not in graph:
@@ -789,10 +858,13 @@ class SpatialMap:
             if path_length(candidate) < cost:
                 return candidate
 
-    def return_path(self, site, start, dest, text, original_length):
+    def return_path(
+        self, site, start, dest, text, original_length, *, run="", trace=None
+    ):
         if not start or not dest or start == dest or retrace(text):
             return
         graph = nx.DiGraph()
+        priors = experience.route_priors(self.db, site, run)
         for a, b, d, turns in self.db.execute(
             """SELECT a,b,distance,corners FROM usable_passages p WHERE site=?
             AND NOT EXISTS (SELECT 1 FROM blocked t WHERE t.site=p.site AND t.a=p.a AND t.b=p.b)
@@ -800,8 +872,19 @@ class SpatialMap:
             (site,),
         ):
             if not graph.has_edge(a, b) and d > 0:
-                graph.add_edge(a, b, weight=d + 0.35 * len(json.loads(turns)))
+                units = d + 0.35 * len(json.loads(turns))
+                factor = experience.edge_factor(priors, (a, b), d)
+                graph.add_edge(a, b, weight=units * factor, measured=units)
+                if factor != 1.0 and trace is not None:
+                    trace.append(dict(a=a, b=b, **priors[a, b]))
         if start in graph and dest in graph and nx.has_path(graph, start, dest):
-            length, path = nx.single_source_dijkstra(graph, start, dest)
-            if length < original_length:
+            path = nx.dijkstra_path(graph, start, dest, weight="weight")
+            if nx.path_weight(graph, path, "measured") < original_length:
                 return path[1:]
+            # Learning must never hide a real shortcut or make a longer path shorter.
+            if priors:
+                length, path = nx.single_source_dijkstra(
+                    graph, start, dest, weight="measured"
+                )
+                if length < original_length:
+                    return path[1:]

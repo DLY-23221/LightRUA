@@ -48,9 +48,10 @@ class TurnTests(unittest.TestCase):
         from unittest.mock import Mock
 
         self.c.authorized = True
+        self.c.owner = "tab"
         self.c.motor = Mock(ready=True)
         self.c.motor.send.side_effect = self.send
-        r = Run(self.c)
+        self.r = r = self.c.worker = Run(self.c)
 
         def frame():
             self.c.last_beat = self.now
@@ -121,7 +122,7 @@ class TurnTests(unittest.TestCase):
         self.assertTrue(observed[2:])
         self.assertEqual(set(observed[2:]), {steps[2]["goal"]})
         self.assertIn("尚未离开上一站", result)
-        self.assertEqual(self.c.index, 2)
+        self.assertEqual(self.r.telemetry.index, 2)
         self.assertEqual(self.commands.count([0, 0, 0]), 1)
 
     def test_terminal_turn_stops_without_an_extra_walk(self):
@@ -202,14 +203,14 @@ class TurnTests(unittest.TestCase):
 
         with patch.object(Run, "segment", segment):
             result = self.execute(ask)
-        self.assertEqual(self.c.index, 5 if face else 4, result)
+        self.assertEqual(self.r.telemetry.index, 5 if face else 4, result)
         if face:
             self.assertIn("末段航向", result)
             self.assertAlmostEqual(
                 self.fb.track.rows[-1]["yaw"], -math.pi / 4, delta=0.14
             )
         self.assertEqual(legs, expected)
-        self.assertEqual(self.c.current, 1)
+        self.assertEqual(self.r.telemetry.current, 1)
         self.assertEqual([3, 1] in self.c.db.view(self.c.site)["links"], not retrace)
         if not face:
             self.assertEqual(self.c.db.route(self.c.site)[-1]["node"], 1)
@@ -222,7 +223,7 @@ class TurnTests(unittest.TestCase):
         self.assertAlmostEqual(self.fb.track.turn, -90, delta=6)
         self.assertEqual(self.fb.track.phase, "stopped")
         self.assertIsNone(self.fb.expected_stop)
-        self.assertEqual(self.c.index, 1)
+        self.assertEqual(self.r.telemetry.index, 1)
 
     def test_left_wrapped(self):
         self.c.text = "向左转45度然后停下"
@@ -238,20 +239,20 @@ class TurnTests(unittest.TestCase):
             self.execute()
         self.assertEqual(self.commands[-1], [0, 0, 0])
         self.assertLess(self.fb.track.turn, 10)
-        self.assertEqual(self.c.index, 0)
+        self.assertEqual(self.r.telemetry.index, 0)
 
     def test_does_not_spin_forever(self):
         self.sign = 0
         with self.assertRaisesRegex(RuntimeError, "进展|超时"):
             self.execute()
         self.assertEqual(self.commands[-1], [0, 0, 0])
-        self.assertEqual(self.c.index, 0)
+        self.assertEqual(self.r.telemetry.index, 0)
 
     def test_preview_does_not_move(self):
         self.c.driving = False
         self.assertIn("预览", self.execute())
         self.assertFalse(self.commands)
-        self.assertEqual(self.c.index, 0)
+        self.assertEqual(self.r.telemetry.index, 0)
 
     def test_route_with_merged_or_separate_turn(self):
         from turns import compile_turns

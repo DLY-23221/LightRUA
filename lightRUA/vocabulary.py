@@ -40,22 +40,64 @@ def category(text):
     return NAMES.get(key)
 
 
-def associate(candidates, x):
+def usable(candidates, x):
     valid = []
     for d in candidates:
-        l, t, r, b = d["box"]
+        left, t, r, b = d["box"]
         if (
             d["score"] < 0.25
-            or l < 8
+            or left < 8
             or r > 730
             or b >= 985
             or t < 5
-            or min(r - l, b - t) < 16
+            or min(r - left, b - t) < 16
         ):
             continue
-        if x is None or abs((l + r) * 0.5 - x) < 65:
+        if x is None or abs((left + r) * 0.5 - x) < 65:
             valid.append(d)
+    return valid
+
+
+def associate(candidates, x):
+    valid = usable(candidates, x)
     return valid[0] if len(valid) == 1 else None
+
+
+class Detections(dict):
+    """Only unique hits are public to dispatch. Keep competing boxes local to this exposure."""
+
+    def __init__(self, rows, primary):
+        super().__init__()
+        boxes = subject_boxes(rows, primary) if primary else []
+        self.candidates = usable(boxes, None)
+        self.reason = (
+            "no_query"
+            if not primary
+            else "no_box"
+            if not boxes
+            else "low_score"
+            if all(d["score"] < 0.25 for d in boxes)
+            else "clipped"
+            if not self.candidates
+            else "ambiguous"
+            if len(self.candidates) > 1
+            else "matched"
+        )
+
+
+def bind_detected(obs, matches):
+    hit = matches.get(-1)
+    if (
+        not hit
+        and getattr(matches, "reason", None) == "ambiguous"
+        and obs.get("target_visible")
+        and obs.get("target_consistent")
+        and isinstance(obs.get("target_x"), (int, float))
+    ):
+        pick = associate(matches.candidates, obs["target_x"])
+        if pick:
+            hit = dict(pick, x=(pick["box"][0] + pick["box"][2]) // 2)
+    return bind_box(obs, hit)
 
 
 def session(name):
@@ -135,17 +177,39 @@ def query_label(text):
     key = target_key(text)
     if "第" in key or re.search(r"和|或者|以及|、", key):
         return
-    if "的" in key:
-        return NAMES.get(key.rsplit("的", 1)[-1])
+    if re.search(r"不要|除了|不是|而非|然后|再去|接着|或是", key):
+        return
+    # Resolve the head noun for detection only. A room is not a bounding box.
+    if re.search(r"(?:会议室|房间|办公室|教室|大厅|卧室).*?(门口|入口|门外)$", key):
+        return "doorway"
+    key = re.sub(r"(?:[，,]|并)?(?:走到|到达|前往)(?:其|它)$", "", key)
+    names = {
+        **NAMES,
+        "人": "person",
+        "行人": "person",
+        "小车": "cart",
+        "无人物流车": "delivery robot",
+        "物流车": "delivery vehicle",
+        "无人配送车": "delivery robot",
+        "配送机器人": "delivery robot",
+        "移动机器人": "mobile robot",
+        "手推车": "cart",
+        "推车": "cart",
+        "门口": "doorway",
+        "入口": "doorway",
+    }
+    for noun in sorted(names, key=len, reverse=True):
+        if key.endswith(noun) and (noun != "人" or not key.endswith("机器人")):
+            return names[noun]
 
 
 def project_tile(d, bounds):
     x, y, right, bottom = bounds
-    l, t, r, b = d["box"]
-    if min(l, t, 1000 - r, 1000 - b) < 8:
+    left, t, r, b = d["box"]
+    if min(left, t, 1000 - r, 1000 - b) < 8:
         return
     box = [
-        round(x + l * (right - x) / 1000),
+        round(x + left * (right - x) / 1000),
         round(y + t * (bottom - y) / 1000),
         round(x + r * (right - x) / 1000),
         round(y + b * (bottom - y) / 1000),
@@ -209,7 +273,7 @@ def detect_subjects(model, jpeg, context):
                 for d in subject_boxes(model.detect(tile, prompts), primary):
                     if hit := project_tile(d, bounds):
                         rows.append(hit)
-    matches = {}
+    matches = Detections(rows, primary)
     for g in goals:
         label = query_label(g["goal"])
         if not label:

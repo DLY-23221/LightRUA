@@ -14,6 +14,8 @@ EXIT_MARGIN = math.radians(10)
 
 def departure_overlap(old, speed, duration):
     vx, vy, rate = speed
+    if not (vx or vy):
+        return False
     sweep = rate * duration
 
     # Check the heading swept by a forward-moving body as well as the
@@ -25,16 +27,12 @@ def departure_overlap(old, speed, duration):
     return (vx > 0 and crosses(0)) or crosses(math.atan2(vy, vx))
 
 
-def defer_pivot(speed, old, duration, attempts):
-    """Allow a fresh inference at rest. Never issue the rejected near-pivot."""
-    return (
-        old is not None
-        and attempts < 2
-        and math.hypot(*speed[:2]) < 0.025
-        and abs(speed[2]) > 0.08
-        and old * speed[2] > 0
-        and departure_overlap(old, speed, duration)
-    )
+def departure_twist(speed):
+    """Remove sub-centimetre drift from an intentional pivot, preserving yaw."""
+    vx, vy, rate = speed
+    if math.hypot(vx, vy) < 0.025 and abs(rate) > 0.08:
+        return [0.0, 0.0, rate]
+    return speed
 
 
 def disputed_side(obs, proof):
@@ -170,7 +168,7 @@ def landmark_goal(goal):
 # Extract only an explicit "<reference> 旁/侧 的 <target>" relation.
 _REFERENCE = re.compile(
     r"(?P<color>[白黑红黄蓝绿灰棕紫橙粉金银木]色?)?(?:的)?"
-    r"(?P<anchor>(?:双开|单开|大|小|玻璃|推拉|防火|卷帘)*门|立柱|柱子|前台|柜台|服务台|讲台|书架|展柜|窗户|沙发|楼梯|电梯|桌子|办公桌|墙壁|墙)"
+    r"(?P<anchor>(?:双开|单开|对开|双扇|双|大|小|玻璃|推拉|防火|卷帘)*门|立柱|柱子|前台|柜台|服务台|讲台|书架|展柜|窗户|沙发|楼梯|电梯|桌子|办公桌|墙壁|墙)"
     r"(?:的)?(?:旁边?|边上?|左侧|右侧|左边|右边|前面|后面|附近|近旁)(?:的)?"
     r"(?=[一-龥A-Za-z0-9]{2,})"
 )
@@ -181,7 +179,7 @@ def landmark_reference(goal):
     return _REFERENCE.search(text)
 
 
-def reference_conflict(goal, obs):
+def reference_conflict(goal, obs, *, established=False):
     """First binding must ground the requested reference in the current target description."""
     if not (
         obs.get("target_visible")
@@ -196,21 +194,76 @@ def reference_conflict(goal, obs):
     name = (color or "") + anchor
     if anchor.endswith("门"):
         # Ignore size and door-leaf wording but retain a requested material.
-        anchor = r"(?:大|小|双开|单开|对开|推拉)*" + re.sub(
+        anchor = r"(?:大|小|双开|单开|对开|双扇|双|推拉)*" + re.sub(
             "大|小|双开|单开|推拉", "", anchor
         )
+        anchor += r"(?:板|体|扇|框)?"
     elif anchor in ("立柱", "柱子"):
         anchor = r"(?:立柱|柱子|柱体|柱)"
     elif anchor == "墙壁":
         anchor = r"墙壁?"
     prefix = color[0] + r"色?的?" if color else ""
-    identity = obs.get("target_identity") or ""
+    identity = "。".join(obs.get(k) or "" for k in ("target_identity", "evidence"))
+    wanted = re.search(r"([左右])(?:侧|边)", match[0])
+    grounded = False
     for part in re.split(r"[，。；,;]", identity):
-        if re.search(r"远处|未见|不在|并非|看不清|无法|没有|不确定", part):
+        if re.search(r"远离|相距很远|并不靠近", part) and re.search(
+            prefix + anchor, part
+        ):
+            return f"候选明确远离{name}"
+        if re.search(
+            r"远处|未见|不在|并非|看不清|无法|没有|不确定|背景|远景|未清晰|不可见|出框|遮挡|未能",
+            part,
+        ):
             continue
-        if re.search(prefix + anchor, part):
-            return
-    return f"当前候选缺少与{name}相邻的依据，继续寻找原目标"
+        if color and not re.search(prefix + anchor, part):
+            other = (
+                "[白黑红黄蓝绿灰棕紫橙粉金银木]".replace(color[0], "")
+                + r"色?的?"
+                + anchor
+            )
+            if re.search(other + r"的?[左右旁边侧附近]", part) or re.search(
+                r"(?:紧贴|紧靠|紧邻|挨着)" + other, part
+            ):
+                return f"候选相邻参照与{name}颜色不同"
+        for hit in re.finditer(prefix + anchor, part):
+            relation = re.match(
+                r"的?(?:紧)?([左右])(?:侧|边|下|上|方)?", part[hit.end() :]
+            )
+            inverse = re.search(
+                r"([左右])(?:侧|边)(?:紧邻|紧挨着?|紧靠|贴着)(?:一扇)?$",
+                part[: hit.start()],
+            )
+            if wanted and inverse and not relation:
+                if inverse[1] == wanted[1]:
+                    return f"候选在{name}的另一侧"
+                grounded = True
+            elif wanted and relation:
+                if relation[1] != wanted[1]:
+                    return f"候选在{name}的另一侧"
+                grounded = True
+            elif not wanted:
+                grounded |= bool(
+                    re.match(
+                        r"的?(?:[左右前后旁边侧下上]|外侧|内侧|附近|近旁|门框|处|框)",
+                        part[hit.end() :],
+                    )
+                    or re.search(
+                        r"(紧贴|紧靠|靠近|紧邻|挨着|贴着|贴近)$", part[: hit.start()]
+                    )
+                )
+    state = obs.get("anchor_state")
+    if state == "ambiguous":
+        return "当前有多个候选，需换视角消歧"
+    if state == "contradicted" and not grounded:
+        return f"当前实况与{name}关系冲突"
+    if grounded or (
+        (established or state == "adjacent") and obs.get("target_consistent") is True
+    ):
+        return
+    if wanted:
+        return f"需要看清候选与{name}的{wanted[1]}侧关系"
+    return f"尚未绑定原目标，优先从{name}附近寻找"
 
 
 class Landmark:
@@ -221,12 +274,25 @@ class Landmark:
         self.identity = None
         self.goal_en = None
         self.arrival_label = None
+        self.mismatch_views = deque(maxlen=3)
+        self.last_base = 0
         self.last_ray = None
         self.arrival_ray = None
         self.last_view = None
         self.interval = 2.0
         self.independent = False
         self.terrain = False
+
+    def reference_issue(self, goal, obs, *, prior_sighting=False):
+        # The disambiguator selects an instance. It is not a second destination.
+        return reference_conflict(
+            goal,
+            obs,
+            established=bool(
+                (self.identity and self.photo)
+                or (prior_sighting and obs.get("anchor_state") == "same_sighting")
+            ),
+        )
 
     def note_terrain(self, obs):
         # Once either view reports a ramp or uncertainty, keep independent
@@ -252,6 +318,7 @@ class Landmark:
     def search(self, obs):
         if (
             self.goal_en
+            and obs.get("endpoint_kind", "approach") == "approach"
             and obs.get("semantic")
             and obs.get("proximity") in ("absent", "uncertain")
             and obs["action"] == "navigate"
@@ -262,6 +329,23 @@ class Landmark:
                 instruction=f"Look for {self.goal_en}, approach it and stop nearby.",
             )
         return obs
+
+    def repeat_mismatch(self, pose, generation, x, support):
+        """Two adverse matches from the same sightline call for a new view."""
+        if not pose or support is None or not x:
+            return False
+        rows = self.mismatch_views
+        if rows:
+            origin, epoch, anchor, _ = rows[0]
+            if (
+                generation != epoch
+                or origin.distance(pose) > 0.10
+                or abs(wrap(pose.yaw - origin.yaw)) > 0.09
+                or abs(x - anchor) > 80
+            ):
+                rows.clear()
+        rows.append((pose, generation, x, support))
+        return sum(s < 0.60 for _, _, _, s in rows) >= 2
 
     def conflict(self, obs, pose, generation, support=None):
         if obs["action"] not in ("navigate", "arrived"):
@@ -337,6 +421,7 @@ class Landmark:
             self.photo, self.identity = photo, obs["target_identity"]
             self.goal_en = obs.get("goal_en")
         self.last_view = photo, obs["target_x"]
+        self.last_base = obs.get("base_y", 0)
         if pose:
             self.last_ray = pose, bearing(pose, obs["target_x"]), generation
         # Camera-specific cue for when to take another look, not a range estimate.
@@ -380,6 +465,10 @@ class Executive:
         self.rankings = deque(maxlen=3)
         self.previous = None
         self.sightings = {}
+        self.cue_history = {}
+        self.look_attempts = 0
+        self._looks = []
+        self.ambiguous_cues = set()
         self.inspection_start = self.handoff = None
         self.departure = None
         self.translation_requested = False
@@ -411,7 +500,7 @@ class Executive:
         self.seen_goal = False
         self.alignments = 0
         self.look_attempts = 0
-        self.look_origin = None
+        self._looks.clear()
         self.pending_aim = None
         self.visits.clear()
         self.retries.clear()
@@ -435,9 +524,44 @@ class Executive:
         )
         self.state = "定位"
 
-    def visit(self, pose):
+    def looks_at(self, pose, generation):
+        # VLFM's position/action history, scoped to one goal and odometry
+        # frame. Use the same spatial neighbourhood as RecoveryHistory.novel
+        # so crossing a rounded occupancy cell never creates a new budget.
+        return [
+            (origin, heading)
+            for origin, epoch, heading in self._looks
+            if epoch == generation and origin.distance(pose) < 0.45
+        ]
+
+    def can_look(self, pose, generation, angle=None):
+        if not pose:
+            return False
+        local = self.looks_at(pose, generation)
+        if len(local) >= 2:
+            return False
+        for origin, heading in local:
+            if origin.distance(pose) < 0.35 and abs(
+                wrap(pose.yaw - origin.yaw)
+            ) < math.radians(10):
+                return False
+            if angle is not None and abs(
+                wrap(pose.yaw + math.radians(angle) - heading)
+            ) < math.radians(9):
+                return False
+        return True
+
+    def record_look(self, pose, generation, angle):
+        # Count only a completed, acknowledged turn. Use compass direction,
+        # not the relative turn sign, to recognise the same view on return.
+        self._looks.append((pose, generation, wrap(pose.yaw + math.radians(angle))))
+        self.look_attempts = len(self.looks_at(pose, generation))
+
+    def visit(self, pose, generation=None):
         if not pose:
             return
+        if generation is not None:
+            self.look_attempts = len(self.looks_at(pose, generation))
         cell = (round(pose.x), round(pose.y), round(pose.yaw / (math.pi / 4)) % 8)
         self.visits[cell] += 1
         if not self.recent or cell != self.recent[-1]:
@@ -461,9 +585,9 @@ class Executive:
         if not self.exit_landmark:
             return None
         origin, ray, epoch = self.exit_landmark.arrival_ray
-        if not pose or generation != epoch:
-            raise RuntimeError("上一站与当前里程不连续，不能确认离站方向")
-        if pose.distance(origin) >= 0.5:
+        if not pose:
+            return None
+        if generation != epoch or pose.distance(origin) >= 0.5:
             self.exit_landmark = None
             return None
         return wrap(ray - pose.yaw)
@@ -475,16 +599,8 @@ class Executive:
         if angle is None:
             return None
         if obs.get("semantic"):
-            # Hidden semantic goals use 500 as a placeholder. Prefer a
-            # remembered look direction and keep actual commands guarded.
-            if obs.get("target_visible") is False:
-                return None
-            # Use only local geometry. A target bearing is not a floor waypoint.
-            if (
-                abs(wrap(angle - math.radians(approach_angle(obs["aim_x"]))))
-                <= EXIT_MARGIN
-            ):
-                return "目标方向与近处上一站重叠，改换观察位置"
+            # The same image column can contain goals at different depths.
+            # No exit clearance is inferred from the semantic observation.
             return None
         clearance = obs.get("exit_path")
         if clearance not in ("clear", "turn_only"):
@@ -492,8 +608,6 @@ class Executive:
         yaw = approach_angle(obs["aim_x"])
         if not yaw and clearance != "clear":
             return "正前方不能直接离站，需明确侧面可转向的开阔通路"
-        if abs(wrap(angle - math.radians(yaw))) <= EXIT_MARGIN:
-            return "拟走方向仍指向近处上一站，请核对其侧面有足够宽度的通路"
 
     def leg_done(self, pose):
         return (
@@ -502,6 +616,25 @@ class Executive:
         )
 
     def note(self, step, x, pose, photo, generation):
+        # Keep distinct rays at the same observation point. One late detection
+        # must not silently replace the target with another instance.
+        history = self.cue_history.setdefault(step, deque(maxlen=6))
+        if pose:
+            ray = bearing(pose, x)
+            nearby = [
+                a
+                for a, p, g, t in history
+                if g == generation and p.distance(pose) < 0.22 and t is not photo
+            ]
+            history.append((ray, pose, generation, photo))
+            if nearby:
+                same = sum(abs(wrap(a - ray)) < 0.17 for a in nearby)
+                different = sum(abs(wrap(a - ray)) > 0.42 for a in nearby)
+                if different and different >= 1 + same:
+                    self.ambiguous_cues.add(step)
+                    self.sightings.pop(step, None)
+                    return
+        self.ambiguous_cues.discard(step)
         self.sightings[step] = x, pose, photo, generation
 
     def recall(self, pose, generation):
@@ -535,6 +668,47 @@ class Executive:
         if abs(angle) < 10:
             return None
         return max(-40, min(40, angle)), source
+
+    def earlier_sighting(self, pose, generation):
+        """Select a forward observation superseded by a nearby empty view."""
+        history = self.cue_history.get(self.step)
+        if (
+            not pose
+            or not history
+            or len(history) < 2
+            or self.translation_requested
+            or self.landmark.last_ray
+            or self.step in self.ambiguous_cues
+        ):
+            return
+        latest, station, epoch, _ = history[-1]
+        if (
+            epoch != generation
+            or station.distance(pose) > 0.35
+            or abs(wrap(latest - station.yaw)) > 0.42
+        ):
+            return
+        for ray, origin, g, photo in reversed(list(history)[:-1]):
+            if g != generation or origin.distance(station) < 0.75:
+                continue
+            approach = math.atan2(station.y - origin.y, station.x - origin.x)
+            if abs(wrap(ray - approach)) > 0.45 or abs(wrap(ray - latest)) < 1.2:
+                continue
+            return ray, origin, photo
+
+    def alternate_view(self, pose, generation):
+        cue = self.earlier_sighting(pose, generation)
+        if cue and self.look_attempts < 2:
+            delta = round(math.degrees(wrap(cue[0] - pose.yaw)))
+            if abs(delta) >= 12:
+                return max(-85, min(85, delta)), "earlier_sighting"
+
+    def restore_sighting(self, pose, generation):
+        cue = self.earlier_sighting(pose, generation)
+        if cue:
+            ray, origin, photo = cue
+            x = round(500 - 10 * math.degrees(wrap(ray - origin.yaw)))
+            self.sightings[self.step] = (x, origin, photo, generation)
 
     def handoff_view(self, pose, generation):
         """Look back into the approach scene before retracing an old camera path."""
@@ -654,7 +828,9 @@ class Executive:
             skill=self.skill,
             coverage=len(self.visits),
             recoveries=sum(self.retries.values()),
-            remembered_steps=[i + 1 for i in sorted(self.sightings) if i >= self.step],
+            remembered_steps=[
+                i + 1 for i in sorted(self.sightings) if self.step is None or i >= self.step
+            ],
         )
         if self.replan:
             out["replan"] = self.replan.copy()

@@ -96,6 +96,7 @@ class TraceTests(unittest.TestCase):
             db.clear(r.site)
             self.assertFalse(db.events(r.site, r.trail.id))
 
+    @patch("live.link_up", new=lambda: True)
     def test_tick_stops_even_if_inference_has_not_returned(self):
         from trail import Guide, Mark, Pose
 

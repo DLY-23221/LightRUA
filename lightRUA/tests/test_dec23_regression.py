@@ -87,7 +87,15 @@ class InstanceReview(unittest.TestCase):
             patch.object(r, "segment", side_effect=AssertionError("move")),
         ):
             r.execute()
-        self.assertEqual(calls, ["inspect_endpoint"] * 2)
+        # Both exposures remain mandatory. The second uses registration of
+        # the same textured patch instead of another model call.
+        self.assertEqual(calls, ["inspect_endpoint"])
+        events = f.c.db.events(f.c.site, r.trail.id)
+        checks = [e for e in events if e["kind"] == "endpoint_check"]
+        self.assertEqual(len(checks), 2)
+        self.assertGreater(checks[1]["stamp"], checks[0]["stamp"])
+        self.assertTrue(all(e["near_same"] for e in checks))
+        self.assertEqual(sum(e["kind"] == "endpoint_continuity" for e in events), 1)
         self.assertTrue(r.j.done)
 
 

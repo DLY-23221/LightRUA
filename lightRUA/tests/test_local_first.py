@@ -23,14 +23,14 @@ class LocalFirst(unittest.TestCase):
         self.pic = adapters.sample()
 
     def test_model_constant_even_on_recovery(self):
-        self.assertEqual(adapters.MODEL, "qwen3.8-flash")
+        self.assertEqual(adapters.MODEL, "qwen4-max")
         for tool in planner.SCHEMAS:
             self.assertEqual(
                 planner.model_for(
                     tool,
                     dict(visual_leg=True, relocalize="复核", timeout_fallback="old"),
                 ),
-                "qwen3.8-flash",
+                "qwen4-max",
             )
 
     def test_route_planned_before_asking_for_a_scene(self):
@@ -43,7 +43,7 @@ class LocalFirst(unittest.TestCase):
                 self.r.execute()
         self.assertEqual([s["kind"] for s in self.r.j.steps], ["go", "go", "return"])
         self.assertIn("白色大门旁灭火器", self.r.j.steps[1]["goal"])
-        self.assertEqual(self.c.calls, 0)
+        self.assertEqual(self.r.telemetry.calls, 0)
         self.assertTrue(any(e["kind"] == "local_plan" for e in self.r.pending))
 
     def test_scope(self):
@@ -122,7 +122,7 @@ class LocalFirst(unittest.TestCase):
             r.executive.landmark.accept(obs, pose, g, self.pic)
             r.observe(None)
             self.assertEqual(api.call_count, 3)
-            self.assertEqual(c.cloud["local_checks"], 1)
+            self.assertEqual(self.r.telemetry.cloud["local_checks"], 1)
             support.side_effect = RuntimeError("DINO unavailable")
             r.observe(None)
             self.assertEqual(api.call_count, 5)

@@ -9,6 +9,26 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+# AS2-W, 384 x 216 normalized front view.
+MOUNT_OUTLINES = (
+    [(251, 21), (267, 0), (320, 0), (384, 21), (384, 41), (326, 30), (253, 24)],
+    [
+        (384, 25),
+        (384, 216),
+        (334, 216),
+        (321, 163),
+        (327, 147),
+        (322, 114),
+        (286, 89),
+        (285, 76),
+        (298, 64),
+    ],
+)
+MOUNT_MASK = np.zeros((216, 384), dtype=np.uint8)
+for outline in MOUNT_OUTLINES:
+    cv2.fillPoly(MOUNT_MASK, [np.asarray(outline, np.int32)], 1)
+MOUNT_MASK = cv2.dilate(MOUNT_MASK, np.ones((5, 5), np.uint8)).astype(bool)
+
 ROOT = Path(__file__).resolve().parent / ".runtime/models"
 WEIGHTS = {
     "nano-backbone.onnx": "530bdd0cd00f19afab79a863e71ba71e3312395a5dc9151af675082bdaaa2fc4",
@@ -43,9 +63,9 @@ def pixel_box(values, x):
         and values[0] <= x <= values[2]
     ):
         return None
-    l, t, r, b = (round(v * s / 1000) for v, s in zip(values, (384, 216, 384, 216)))
-    if 7 <= r - l <= 230 and 7 <= b - t <= 180 and r <= 280:
-        return l, t, r - l, b - t
+    left, t, r, b = (round(v * s / 1000) for v, s in zip(values, (384, 216, 384, 216)))
+    if 7 <= r - left <= 230 and 7 <= b - t <= 180 and r <= 280:
+        return left, t, r - left, b - t
 
 
 def flow_agrees(prev, cur, old, new):
@@ -215,6 +235,53 @@ def bidirectional_flow(prev, cur, points, window, shift):
     return out, keep
 
 
+@dataclass
+class TrackSeed:
+    """A scoped bearing prior for late initialization. No identity or arrival vote."""
+
+    owner: tuple
+    origin: object
+    x: float
+    y: float
+    goal: str
+    tint: int | None = None
+
+    def acquire(self, owner, pose, jpeg):
+        if owner != self.owner or not pose or not self.x or not self.y:
+            return
+        yaw = math.remainder(pose.yaw - self.origin.yaw, math.tau)
+        projected = self.x + math.degrees(yaw) * 10
+        if not 0 < projected < 735 or abs(yaw) > 0.55:
+            return
+        expected = self.tint
+        if expected is None:
+            import vocabulary
+
+            label = vocabulary.query_label(self.goal) or ""
+            if label.startswith("red ") or self.goal.startswith("红色"):
+                expected = 0
+        tracker = Growth.start(jpeg, projected, self.y)
+        if not tracker and expected is not None and 375 <= self.y <= 740:
+            # A distant noun anchor is coarse. Permit only one isolated
+            # colour-consistent component, never a vote for arrival.
+            matches = [
+                v
+                for v in Growth.components(jpeg)
+                if abs(v[0] - 0.384 * projected) <= 28
+                and abs(v[1] - 0.216 * self.y) <= 18
+                and 6 <= v[2] <= 24
+                and abs((v[3] - expected + 90) % 180 - 90) <= 15
+            ]
+            if len(matches) == 1:
+                tracker = Growth(matches[0], BoxFlow.decode(jpeg))
+        if not tracker:
+            return
+        hue = tracker.seed[3]
+        if expected is not None and abs((hue - expected + 90) % 180 - 90) > 18:
+            return
+        return tracker
+
+
 class Growth:
     """Follow a small, isolated chromatic component at a supplied bearing.
     No fixed hue, label or map. Missing and competing matches end the track.
@@ -231,6 +298,69 @@ class Growth:
         self.strong_streak = 0
         self.edge = False
         self.strong = False
+        self.metric_views = []
+
+    def pair_pose(self, stamp, pose):
+        """Pair only consecutive, strong detections with exposure-time odometry."""
+        if self.lost or not self.strong or stamp != self.stamp or pose is None:
+            self.metric_views.clear()
+            return
+        if self.metric_views and not 0 < stamp - self.metric_views[-1][0] <= 1.1:
+            self.metric_views.clear()
+        self.metric_views = self.metric_views[-15:] + [(stamp, pose, self.last)]
+
+    def motion_projection(self, jpeg, pose):
+        """Test a neighbourhood stop using multiple approach baselines.
+
+        For a rigid, approximately frontal patch, h_stop / h_i = 1 + d_i / Z.
+        Estimate Z independently over a straight suffix. Never use this noisy
+        estimate as clearance, a translation budget or an object identity.
+        """
+        if (
+            self.lost
+            or self.edge
+            or self.seed[2] > 14
+            or self.strong_streak < 7
+            or not self.metric_views
+            or self.metric_views[-1][0] != self.stamp
+        ):
+            return
+        stop = self.stop_component(jpeg)
+        if not stop:
+            return
+        cx, bottom, height = stop
+        if (
+            not 96 <= cx <= 266
+            or abs(cx - self.last[0]) > 12
+            or abs(bottom - self.last[1]) > 12
+            or not 0.90 <= height / self.last[2] <= 1.35
+        ):
+            return
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        samples = []
+        last_d = 0
+        for _, p, (x, y, h, _) in reversed(self.metric_views):
+            dx, dy = pose.x - p.x, pose.y - p.y
+            d = dx * c + dy * s
+            if (
+                abs(math.remainder(p.yaw - pose.yaw, math.tau)) > 0.16
+                or abs(dx * s - dy * c) > 0.30
+                or d < last_d - 0.06
+                or d > 3.5
+                or abs(cx - x) > 42
+                or y > bottom + 4
+            ):
+                break
+            last_d = d
+            if d >= 0.5 and height >= 1.32 * h:
+                samples.append((d, d * h / (height - h)))
+        if len(samples) < 5 or samples[-1][0] - samples[0][0] < 0.95:
+            return
+        ranges = np.array([z for _, z in samples])
+        z = float(np.median(ranges))
+        if not 0.35 <= z <= 1.55 or np.quantile(abs(ranges - z), 0.75) > 0.2 * z:
+            return
+        return StopProjection(cx, bottom, height / self.seed[2], z)
 
     @staticmethod
     def components(jpeg, tint=None):
@@ -247,7 +377,11 @@ class Growth:
             # patches lose saturation, so follow only the original hue.
             distance = abs((hue.astype(np.int16) - tint + 90) % 180 - 90)
             mask = np.uint8((s > 50) & (v > 62) & (distance <= 23))
-        mask[:, 282:] = 0
+        mask[MOUNT_MASK] = 0
+        if tint is None:
+            # Initial seeds need a fully visible body. An existing track may
+            # still follow the target through the visible strip below the mount.
+            mask[:, 282:] = 0
         n, labels, stats, _ = cv2.connectedComponentsWithStats(
             cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
         )
@@ -257,7 +391,8 @@ class Growth:
                 area < 10
                 or h < 6
                 or w < 2
-                or x + w >= 282
+                or (tint is None and x + w >= 282)
+                or (tint is not None and MOUNT_MASK[y : y + h, x : x + w].any())
                 or y + h >= 216
                 or area < 0.28 * w * h
             ):
@@ -303,6 +438,21 @@ class Growth:
         # Require persistent outward drift and growth, not a pan past a
         # distant object. Estimate when its outer edge reaches the RGB mask.
         x, bottom, h, _ = self.last
+        # A distant track can slide behind the chassis before appreciable
+        # expansion. Ask for a new bearing, never infer proximity from drift.
+        if self.strong_streak >= 5 and self.count >= 6 and len(self.recent) == 3:
+            (ta, a, _), (_, b, _), (tc, c, _) = self.recent
+            sign = 1 if x > 141 else -1
+            if (
+                0 < tc - ta <= 1.4
+                and min(x, 282 - x) <= 16
+                and sign * (b - a) >= 3
+                and sign * (c - b) >= 3
+                and abs(c - a) >= 12
+                and bottom >= self.seed[1] - 3
+                and h >= self.seed[2]
+            ):
+                return True
         if (
             not self.strong
             or self.count < 6
@@ -604,6 +754,7 @@ class BoxFlow:
         self.box = np.asarray(box, dtype=float)
         self.initial_height = box[3]
         self.initial_bottom = box[1] + box[3]
+        self.extents = []
         self.stamp = None
         self.count = 0
         self.near = False
@@ -682,6 +833,30 @@ class BoxFlow:
             float(u), bottom, float(ratio), float(travel / (ratio - 1))
         )
 
+    def bridge(self, frames, end):
+        """Chain adjacent exposures through braking. Commit only a complete bridge."""
+        if (
+            not self.near
+            or self.lost
+            or self.stamp is None
+            or not 0 < end - self.stamp <= 3
+        ):
+            return False
+        trial = copy(self)
+        for stamp, image in frames:
+            if not self.stamp < stamp < end:
+                continue
+            if (
+                stamp - trial.stamp > 0.5
+                or trial.update(stamp, image) is None
+                or not trial.near
+            ):
+                return False
+        if trial.stamp == self.stamp or end - trial.stamp > 0.5:
+            return False
+        self.box, self.gray, self.stamp = trial.box, trial.gray, trial.stamp
+        return True
+
     def supports_stop(self, jpeg, x, y):
         left, top, width, height = self.box
         if (
@@ -693,7 +868,40 @@ class BoxFlow:
             return False
         current = self.decode(jpeg)
         box = tuple(round(v) for v in self.box)
-        return current is not None and flow_agrees(self.gray, current, box, box)
+        if current is None:
+            return False
+        if flow_agrees(self.gray, current, box, box):
+            return True
+        # Braking can move an otherwise consistent small box. Locate it by
+        # appearance first, then ask optical flow to verify that displacement.
+        left, t, w, h = box
+        if (
+            self.count < 8
+            or min(w, h) < 8
+            or min(left, t) < 0
+            or left + w > 384
+            or t + h > 216
+        ):
+            return False
+        template = self.gray[t : t + h, left : left + w]
+        if template.std() < 8:
+            return False
+        scores = cv2.matchTemplate(current, template, cv2.TM_CCOEFF_NORMED)
+        _, best, _, (u, v) = cv2.minMaxLoc(scores)
+        if (
+            best < 0.72
+            or abs(u - left) > min(18, w * 0.35)
+            or abs(v - t) > 10
+            or abs(u + w / 2 - 0.384 * x) > min(14, w * 0.3)
+            or abs(v + h - 0.216 * y) > 10
+        ):
+            return False
+        scores[
+            max(0, v - h // 2) : v + h // 2 + 1, max(0, u - w // 2) : u + w // 2 + 1
+        ] = -1
+        return best - scores.max() > 0.08 and flow_agrees(
+            self.gray, current, box, (u, v, w, h)
+        )
 
     @classmethod
     def start(cls, jpeg, obs):
@@ -714,16 +922,53 @@ class BoxFlow:
         if im is not None:
             return cv2.resize(im, (384, 216), interpolation=cv2.INTER_AREA)
 
-    def update(self, stamp, jpeg, *, shift=0):
-        self.review_on_loss = False
-        if self.lost:
-            return
-        self.lost = True
-        if self.stamp is not None and not 0 < stamp - self.stamp <= 1.1:
+    def stop_alignment(self, jpeg, travel):
+        """Register the last trusted patch to the parked view. Never re-arm steering."""
+        if not (
+            ((self.near and not self.lost) or (self.review_on_loss and self.lost))
+            and self.count >= 4
+            and self.gray is not None
+            and travel > 0
+        ):
             return
         cur = self.decode(jpeg)
         if cur is None:
             return
+        fit = self._fit(cur, 0)
+        if fit is None:
+            return
+        mat, u, v, w, h, pts, keep, inliers = fit
+        ratio = h / self.initial_height
+        bottom = v + h / 2
+        # A minority of points may survive braking blur. Demand agreement of
+        # the warped patch itself, rather than relaxing the online LK tracker.
+        if (
+            inliers < max(6, 0.35 * keep.sum())
+            or v < h / 2
+            or ratio < 2
+            or bottom <= self.initial_bottom
+            or travel > 1.85 * (ratio - 1)
+        ):
+            return
+        x, y, ow, oh = self.box
+        if y < 0:
+            return
+        area = np.s_[round(y) : round(y + oh), round(x) : round(x + ow)]
+        warped = cv2.warpAffine(
+            cur, mat, (384, 216), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+        )
+        ref = self.gray[area]
+        if (
+            ref.size == 0
+            or ref.std() < 4
+            or cv2.matchTemplate(warped[area], ref, cv2.TM_CCOEFF_NORMED)[0, 0] < 0.7
+        ):
+            return
+        return StopProjection(
+            float(u), round(bottom), float(ratio), float(travel / (ratio - 1))
+        )
+
+    def _fit(self, cur, shift):
         x, y, w, h = self.box
         mask = np.zeros_like(cur)
         mask[max(0, round(y)) : round(y + h), round(x) : round(x + w)] = 255
@@ -752,6 +997,22 @@ class BoxFlow:
         if not (w / 2 < u < 280 - w / 2 and 0 < v < 216 and v + h / 2 < 216):
             return
         inliers = int(support.sum())
+        return mat, u, v, w, h, pts, keep, inliers
+
+    def update(self, stamp, jpeg, *, shift=0):
+        self.review_on_loss = False
+        if self.lost:
+            return
+        self.lost = True
+        if self.stamp is not None and not 0 < stamp - self.stamp <= 1.1:
+            return
+        cur = self.decode(jpeg)
+        if cur is None:
+            return
+        fit = self._fit(cur, shift)
+        if fit is None:
+            return
+        mat, u, v, w, h, pts, keep, inliers = fit
         if inliers < max(6, 0.5 * len(pts)):
             # Occlusion can break LK just before the usual near threshold.
             # Never steer from a rejected transform or revive the lost track.
@@ -760,7 +1021,7 @@ class BoxFlow:
                 and inliers >= max(16, 0.4 * len(pts), 0.5 * keep.sum())
                 and self.box[3] >= 1.7 * self.initial_height
                 and self.box[1] + self.box[3] >= 130
-                and scale > 1
+                and h > self.box[3]
                 and h >= 2 * self.initial_height
                 and v + h / 2 >= 134
             )
@@ -768,7 +1029,29 @@ class BoxFlow:
         self.gray, self.stamp, self.lost = cur, stamp, False
         self.box = np.array([u - w / 2, v - h / 2, w, h])
         self.count += 1
+        # Tall targets may leave the top of the image before doubling.
+        # This is a braking/review trigger, never sufficient to certify arrival.
+        cropped = (
+            self.count >= 6
+            and v - h / 2 <= 0
+            and h >= max(144, self.initial_height * 1.5)
+            and v + h / 2 >= 140
+        )
+        # Account for motion between predictions. Extrapolate only a single
+        # conservative frame from sustained expansion and downward motion.
+        self.extents = self.extents[-2:] + [(float(h), float(v + h / 2))]
+        forecast = False
+        if len(self.extents) == 3 and self.count >= 6 and h >= 2 * self.initial_height:
+            (ha, a), (hb, b), (hc, c) = self.extents
+            forecast = (
+                ha < hb < hc
+                and a < b < c
+                and c - self.initial_bottom >= 16
+                and c + min(c - b, b - a, 8) >= 134
+            )
         self.near = bool(
-            self.count >= 4 and h >= self.initial_height * 2 and v + h / 2 >= 134
+            cropped
+            or forecast
+            or (self.count >= 4 and h >= self.initial_height * 2 and v + h / 2 >= 134)
         )
         return float(u)

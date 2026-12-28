@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from odometry import Track, pose
 
@@ -106,6 +107,7 @@ class TestTrack(unittest.TestCase):
 
 
 class TestGuard(unittest.TestCase):
+    @patch("live.link_up", new=lambda: True)
     def test_motor_requires_fresh(self):
         import time
         from unittest.mock import patch
@@ -184,6 +186,7 @@ class TestGuard(unittest.TestCase):
 
 
 class Acceptance(unittest.TestCase):
+    @patch("live.link_up", new=lambda: True)
     def test_late_feedback_allows_new_task_but_never_replays(self):
         from unittest.mock import MagicMock, patch
 
@@ -341,6 +344,7 @@ class Acceptance(unittest.TestCase):
         self.assertFalse(c.run_ready)
         self.assertIsNone(c.motor)
 
+    @patch("live.link_up", new=lambda: True)
     def test_trial_session(self):
         import time
         from unittest.mock import MagicMock, patch
@@ -374,6 +378,7 @@ class Acceptance(unittest.TestCase):
                 time.sleep(0.005)
             m.assert_not_called()
             self.assertTrue(c.run_ready)
+            worker = c.worker
             c.command(
                 "authorize",
                 "a",
@@ -381,7 +386,8 @@ class Acceptance(unittest.TestCase):
                 pulse=1,
                 sent_ms=int(time.time() * 1000),
             )
-            c.worker.join(1)
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
             decide.assert_not_called()
             self.assertFalse(c.active)
             self.assertEqual(

@@ -88,11 +88,20 @@ class Track:
         self.record = None
         self.fault = ""
         self.generation = 0
+        self.last_sample = None
+        self.invalid_generation = -1
         self.fault_age_ms = None
 
     def fail(self, reason):
         self.fault_age_ms = None
         self.generation += 1
+        if reason not in (
+            "里程断流",
+            "里程连接已中断",
+            "等待里程数据",
+            "里程数据时间不连续",
+        ):
+            self.invalid_generation = self.generation
         self.rows.clear()
         self.route_tail.clear()
         self.fault = reason
@@ -124,6 +133,23 @@ class Track:
             )
             os.replace(temp, target)
 
+    def bridges_gap(self, old):
+        """Whether a brief data gap plausibly kept the odometry frame, never a motion lease."""
+        if not old or not self.rows or old["mode"] != 3:
+            return False
+        first = self.rows[0]
+        dt = first["t"] - old["t"]
+        ds = (first["source"] - old["source"]) * 1e-9
+        if not (0 < dt <= 0.5 and 0 < ds <= 0.5 and abs(dt - ds) < 0.1):
+            return False
+        return all(
+            r["pub"] == old["pub"]
+            and r["mode"] == 3
+            and math.hypot(r["x"] - old["x"], r["y"] - old["y"]) <= 0.035 + 1.2 * ds
+            and abs(wrap(r["yaw"] - old["yaw"])) <= 0.08 + 2 * ds
+            for r in self.rows
+        )
+
     def add(self, r):
         if (
             not all(
@@ -150,6 +176,7 @@ class Track:
                 or abs(wrap(r["yaw"] - old["yaw"])) > 0.08 + 2 * ds
             ):
                 return self.fail("里程或朝向跳变")
+        self.last_sample = r
         self.rows.append(r)
         self.route_tail.append(r)
         self.fault = ""

@@ -9,6 +9,15 @@ from trail import Mark, Pose, Trail
 
 
 class Navigation(unittest.TestCase):
+    def test_report_before_step_activation_keeps_future_sightings(self):
+        from navigation import Executive
+
+        ex = Executive()
+        ex.note(1, 620, Pose(0, 0, 0), b"frame", 1)
+        self.assertEqual(ex.context()["remembered_steps"], [2])
+        ex.enter(2, dict(kind="go", goal="走廊"))
+        self.assertEqual(ex.context()["remembered_steps"], [])
+
     def test_memory_has_direction_and_avoids_blocked_edges(self):
         db = Places(":memory:")
         self.addCleanup(db.close)
@@ -73,6 +82,7 @@ class Navigation(unittest.TestCase):
         c = Live(":memory:")
         self.addCleanup(c.close)
         c.active = c.driving = c.authorized = True
+        c.owner = "tab"
         c.last_beat = time.monotonic()
         r = c.worker = Run(c)
         c.motor = MagicMock()

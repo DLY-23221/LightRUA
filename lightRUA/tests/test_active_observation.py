@@ -279,32 +279,17 @@ class ActiveObservation(unittest.TestCase):
                     bool(r.observation_issue(new, None, ts, img)), expected != first
                 )
 
-    def test_wait_for_two_stable_changed_views_preserves_goal(self):
+    def test_no_valid_odometry_preserves_goal_without_passive_wait(self):
         c, r = self.c, self.r
-        c.motor = object()
-        self.addCleanup(setattr, c, "motor", None)
         r.j.confirmed = (1, 1)
-        with (
-            patch("live.time.sleep"),
-            patch.object(
-                r,
-                "frame",
-                side_effect=[
-                    (1, "A"),
-                    (2, "B"),
-                    (3, "A"),
-                    (4, "B"),
-                    (4, "B"),
-                    (5, "B"),
-                ],
-            ) as frame,
-            patch("live.different", side_effect=lambda a, b: a != b),
-            patch.object(r, "ask") as ask,
-            patch.object(r, "emit") as emit,
-        ):
-            self.assertTrue(r.wait_for_scene("A", "遮挡"))
-            self.assertEqual(frame.call_count, 6)
+        with patch.object(r, "frame") as frame, patch.object(r, "emit") as emit:
+            self.assertIsNone(r.wait_for_scene("A", "遮挡"))
+            saved = c.paused_run.mission
+            self.assertIsNot(saved.j, r.j)
+            self.assertEqual(saved.trail.id, r.trail.id)
+            self.assertEqual(saved.j.current, r.j.current)
+            self.assertEqual(saved.j.index, r.j.index)
             self.assertEqual(r.j.index, 1)
             self.assertIsNone(r.j.confirmed)
-            ask.assert_not_called()
+            frame.assert_not_called()
             emit.assert_not_called()

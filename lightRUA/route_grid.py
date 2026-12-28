@@ -11,8 +11,37 @@ import numpy as np
 from trail import Guide, Mark, Pose
 
 
+def path_id(guide):
+    """Stable within a run. Cursor changes are not path changes."""
+    import hashlib
+
+    if not guide:
+        return None
+    path = [(m.id, m.node, round(m.pose.x, 3), round(m.pose.y, 3)) for m in guide.path]
+    return hashlib.sha256(
+        json.dumps([type(guide).__name__, path]).encode()
+    ).hexdigest()[:16]
+
+
 def point(m):
     return m.pose.x, m.pose.y
+
+
+def shortcut_decision(
+    baseline, candidate, origin_ok, destination_ok, *, baseline_clear=True
+):
+    """Rank the survey shortcut, without authorizing any command or erasing obstacles."""
+    if not origin_ok:
+        return "origin_conflict"
+    if not destination_ok:
+        return "endpoint_conflict"
+    if candidate is None:
+        return "disconnected"
+    if baseline is None:
+        return "connection"
+    if baseline - candidate > Costmap.resolution:
+        return "shorter"
+    return "no_gain" if baseline_clear else "detour"
 
 
 class Costmap:
@@ -33,7 +62,36 @@ class Costmap:
         self.obstacles = np.zeros_like(self.measured)
         self.excluded = np.zeros_like(self.measured)
         self.sources = []
+        self.exclusions = {}
+        self.survey = None
+        self.extra = np.zeros_like(self.floor)
+        self.crossed = set()
         self._overlay = None
+
+    def attach_survey(self, floor, block, revision, transform):
+        self.detach_survey()
+        self.survey = (self.floor.copy(), self.obstacles.copy(), revision, transform)
+        self.floor |= floor
+        self.obstacles |= block
+        self.extra = self.free() & ~self.measured & ~self.survey[0]
+        self.sources.append("survey/" + revision)
+        self._overlay = None
+
+    def detach_survey(self):
+        if self.survey:
+            self.floor, self.obstacles, rev, _ = self.survey
+            self.sources.remove("survey/" + rev)
+            self.survey = self._overlay = None
+            self.extra.fill(0)
+            self.crossed.clear()
+
+    def survey_cells(self, points):
+        if not self.survey:
+            return 0
+        used = np.zeros_like(self.extra)
+        for a, b in zip(points, points[1:]):
+            cv2.line(used, self.cell(a), self.cell(b), 1, 1)
+        return int((used & self.extra & self.free()).sum())
 
     def cell(self, p):
         return tuple(
@@ -190,6 +248,14 @@ class Costmap:
                 or np.linalg.norm(np.subtract(p, q)) <= 0.15
                 or np.max(np.diff(np.flatnonzero(seeds[y, x])), initial=0) <= 6
             )
+        )
+
+    def supports_shortcut(self, path):
+        if not self.survey:
+            return True
+        free = self.free()
+        return all(
+            self.visible(point(a), point(b), free, None) for a, b in zip(path, path[1:])
         )
 
     def home_obstructed(self, pose, home):
@@ -362,21 +428,25 @@ def build_grid(db, site, run, path, refs, *, loop=()):
             (site, run, ref),
         ).fetchone()
         if not row:
+            g.exclusions[ref] = "registration"
             continue
         x, y, yaw, info, ply = row
-        if (
-            not history_evidence(db, site, ref)
-            or json.loads(info).get("environment", {}).get("fusion") != "parallax-v2"
-        ):
+        if json.loads(info).get("environment", {}).get("fusion") != "parallax-v2":
+            g.exclusions[ref] = "fusion"
+            continue
+        if not history_evidence(db, site, ref):
+            g.exclusions[ref] = "unverified"
             continue
         if db.execute(
             """select 1 from usable_passages p join blocked b on p.site=b.site
              and ((p.a=b.a and p.b=b.b) or (p.a=b.b and p.b=b.a)) where p.site=? and p.run=?""",
             (site, ref),
         ).fetchone():
+            g.exclusions[ref] = "closed"
             continue
         cloud = unpack(ply)
         if cloud is None:
+            g.exclusions[ref] = "invalid"
             continue
         a, b = math.cos(yaw), math.sin(yaw)
         cloud[:, :2] = cloud[:, :2] @ np.array([[a, b], [-b, a]]) + [x, y]
