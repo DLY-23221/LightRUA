@@ -27,7 +27,7 @@
   <text x="542" y="59" text-anchor="start" font-size="28" font-weight="700" fill="#153349">导航规划</text>
   <rect x="812" y="29" width="128" height="40" rx="9" fill="#007d74" stroke="none" stroke-width="1.8" />
   <text x="876" y="57" text-anchor="middle" font-size="22" font-weight="700" fill="#fff">System 2</text>
-  <text x="956" y="59" text-anchor="start" font-size="28" font-weight="700" fill="#153349">任务规划与执行</text>
+  <text x="956" y="59" text-anchor="start" font-size="28" font-weight="700" fill="#153349">任务决策</text>
   <rect x="24" y="95" width="303" height="416" rx="13" fill="#f5f8fa" stroke="#cddde4" stroke-width="1.8" />
   <text x="175" y="143" font-size="25" font-weight="700" fill="#153349" text-anchor="middle">多源观测</text>
   <g transform="translate(55 198)">
@@ -78,7 +78,7 @@
   <text x="564" y="693" font-size="20" font-weight="500" fill="#3b59ad" text-anchor="middle">Pure Pursuit  ·  里程反馈</text>
   <rect x="807" y="95" width="608" height="235" rx="13" fill="#eaf8f4" stroke="#a8dace" stroke-width="1.8" />
   <text x="834" y="134" text-anchor="start" font-size="25" font-weight="700" fill="#007d74">任务图与实例绑定</text>
-  <text x="1386" y="134" text-anchor="end" font-size="20" font-weight="500" fill="#007d74">Qwen多模态大模型  ·  语义解析</text>
+  <text x="1386" y="134" text-anchor="end" font-size="20" font-weight="500" fill="#007d74">Qwen多模态大模型 指令理解</text>
   <text x="1111" y="172" text-anchor="middle" font-size="21" font-weight="500" fill="#153349">“找到会议室，回来后再带我去。”</text>
   <g transform="translate(414 44)">
     <rect x="424" y="170" width="150" height="60" rx="9" fill="#fff" stroke="#a8dace" stroke-width="1.8" />
@@ -90,8 +90,8 @@
     <rect x="820" y="170" width="150" height="60" rx="9" fill="#fff" stroke="#a8dace" stroke-width="1.8" />
     <text x="895" y="209" text-anchor="middle" font-size="24" font-weight="600" fill="#153349">重访</text>
     <path d="M496 170v-13h400v12" fill="none" stroke="#007d74" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5" />
-    <rect x="626" y="144" width="140" height="27" rx="13" fill="#eaf8f4" stroke="none" stroke-width="1.8" />
-    <text x="696" y="165" text-anchor="middle" font-size="19" font-weight="600" fill="#007d74">同一地点</text>
+    <rect x="640" y="139" width="112" height="27" rx="13" fill="#eaf8f4" stroke="none" stroke-width="1.8" />
+    <text x="696" y="160" text-anchor="middle" font-size="19" font-weight="600" fill="#007d74">同一地点</text>
     <text x="697" y="269" text-anchor="middle" font-size="21" font-weight="600" fill="#007d74">Unified Planning  ·  本地符号规划</text>
   </g>
   <g transform="translate(414 26)">
