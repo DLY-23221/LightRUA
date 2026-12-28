@@ -42,7 +42,7 @@
   <path d="M175 513v45" fill="none" stroke="#577484" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#a)" stroke-dasharray="none" />
   <rect x="24" y="562" width="303" height="222" rx="13" fill="#f5f8fa" stroke="#cddde4" stroke-width="1.8" />
   <text x="175" y="604" font-size="23" font-weight="600" fill="#153349" text-anchor="middle">独立运动控制器</text>
-  <text x="175" y="638" font-size="20" font-weight="500" fill="#577484" text-anchor="middle">速度控制  ·  里程反馈</text>
+  <text x="175" y="638" font-size="20" font-weight="500" fill="#577484" text-anchor="middle">速度控制  ·  底层通信</text>
   <path d="M175 651v28" fill="none" stroke="#577484" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#a)" stroke-dasharray="none" />
   <rect x="43" y="683" width="265" height="82" rx="13" fill="#153349" stroke="none" stroke-width="1.8" />
   <text x="175" y="718" text-anchor="middle" font-size="24" font-weight="700" fill="white">As2-W EDU</text>
